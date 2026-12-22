@@ -8,23 +8,32 @@ A **libsigrokdecode protocol decoder** (PulseView / sigrok-cli) for the TBS Cros
 protocol. It is a stack decoder: it consumes the `uart` decoder's Python output and emits annotations.
 
 This repo is a fork of `JamesCordell/sigrok_crsf_decoder` (last upstream commit March 2023), which itself was
-unmaintained after that. `origin` is `jbauhaus/sigrok_crsf_decoder`; `main` is the only branch and holds the
-upstream history unchanged.
+unmaintained after that. `origin` is `jbauhaus/sigrok_crsf_decoder`; `main` is the working branch and
+`plan.md` is the roadmap through full CRSF frame support.
 
 ## Layout
 
 ```
 crsf/__init__.py                                        decoder entry point, imports Decoder from .pd
-crsf/pd.py                                              the entire implementation (181 lines)
+crsf/pd.py                                              Decoder: uart handling, framing, dispatch, payloads
+crsf/addresses.py                                       device address table (sync bytes) with long/short names
+crsf/crc8.py                                            CRC8/DVB-S2 table and crc8()
+crsf/fields.py                                          typed big-endian readers and unit formatters
+crsf/frames.py                                          frame type registry (FrameSpec, FRAMES, is_extended)
 elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr   ELRS capture: RC channels packed frame
 elrs_crsf_400Mhz_500M_single_packet_link_status.sr      ELRS capture: link statistics frame
 sikrok_crsf_screenshot.png                              PulseView screenshot used by README.md
 README.md                                               install + usage notes
+plan.md                                                 milestone plan, M0 and M1 done
 tests/                                                  pytest suite, runs without libsigrokdecode
 tests/fake/sigrokdecode/                                stand-in for the `sigrokdecode` module
 tests/harness.py                                        decoder driver, uart packet and frame builders
 tests/sr_capture.py                                     .sr bundle reader and UART sampler
 tests/test_captures.py                                  golden annotations for both captures
+tests/test_crc8.py                                      CRC8 table, reference and bit-flip tests
+tests/test_fields.py                                    reader and formatter tests
+tests/test_framing.py                                   sync/length/type/routing/CRC/resync tests
+tests/test_spans.py                                     annotation spans for data_bits 5-9
 .github/workflows/ci.yml                                pytest matrix + sigrok-cli integration job
 ```
 
@@ -32,51 +41,67 @@ Both `.sr` files are sigrok session bundles (zip archives holding `version`, `me
 `metadata` reports sigrok 0.5.2, `samplerate=400 MHz`, `total probes=16`, `probe1` enabled, `unitsize=2`.
 
 There is **no** build system, packaging, `CHANGELOG`, or `LICENSE` file. The
-GPLv2+ boilerplate lives only in the file headers of `crsf/__init__.py` and `crsf/pd.py`.
+GPLv2+ boilerplate lives only in the file headers of `crsf/*.py`.
 
 ## Decoder design
 
 Single class `Decoder(srd.Decoder)` in `crsf/pd.py`, `api_version = 3`, `inputs = ['uart']`, no outputs other
-than annotations. Metadata is declared as class attributes (`crsf/pd.py:31-47`) rather than a `metadata()` method;
-libsigrokdecode still accepts this form.
+than annotations. Metadata is declared as class attributes rather than a `metadata()` method; libsigrokdecode
+still accepts this form.
 
-`decode(ss, es, data)` (`crsf/pd.py:100`) receives `(ptype, rxtx, pdata)` from the `uart` decoder. Only
-`ptype == 'DATA'` is used; all other packets (start/stop/parity bits, frames) are dropped, so the decoder never
-sees byte framing. For `DATA`, `pdata` is `(value, bits)` where each entry of `bits` is `[bitvalue, ss, es]`.
+`decode(ss, es, data)` (`crsf/pd.py`) receives `(ptype, rxtx, pdata)` from the `uart` decoder. Only
+`ptype == 'DATA'` is used. For those, `pdata` is `(value, bits)` where each entry of `bits` is
+`[bitvalue, ss, es]`; the byte value is masked to 8 bits and its span is `min`/`max` over the bit spans, so no
+annotation depends on a fixed bit index and `uart:data_bits=5..9` all work.
 
-A hand-rolled byte state machine runs in `self.count`:
+The framing state machine is `State.SYNC/LENGTH/TYPE/PAYLOAD` with all state initialised in one place,
+`_reset_frame()`, which `__init__` and `reset()` both call:
 
-| `count` | Meaning | Source |
-| --- | --- | --- |
-| `0` | expect address/sync byte; must be in `sync_bytes` | `crsf/pd.py:108-117` |
-| `1` | length byte, accepted when `2 <= b <= 62`; payload length is `b - 2` | `crsf/pd.py:119-128` |
-| `2` | frame type; must be a key of `packet_type` | `crsf/pd.py:130-138` |
-| `3+` | payload accumulation until `self.count == self.len_byte + 2` | `crsf/pd.py:141-177` |
+| State | Behaviour |
+| --- | --- |
+| `SYNC` | any address in `addresses.ADDRESSES` or the NAT range `0x20`-`0x7F` starts a frame; anything else is a `Junk byte` error and does not consume the next byte |
+| `LENGTH` | accepts `2 <= len <= 62`; otherwise a warning, a reset, and the same byte is re-fed at `SYNC` |
+| `TYPE` | looks the type up in `frames.FRAMES` and decides broadcast (`< 0x28`) or extended (`>= 0x28`) layout |
+| `PAYLOAD` | collects exactly `length - 1` bytes (routing, payload and CRC) with no byte resync inside the frame |
 
-Two frame types are actually decoded; everything else in `packet_type` is only recognised by name:
+At frame end the CRC8/DVB-S2 is computed over the type byte, the routing bytes and the payload, and compared
+with the CRC byte. A mismatch is an `error` annotation, still emits the payload annotations, and appends
+`CRC error` to the whole-frame annotation. Unknown types are collected and discarded, then reported once with
+their payload length, so they never desynchronise the parser.
 
-- `0x16 CRSF_FRAMETYPE_RC_CHANNELS_PACKED` (`crsf/pd.py:141-160`) — appends the raw bit list, then reads 16
-  channels of 11 bits each, little-endian, and annotates each as `Chan:<n> Value:<v>`.
-- `0x14 LINK_STATISTICS` (`crsf/pd.py:161-177`) — keeps each byte's `(value, bits)` pair, then annotates the ten
-  documented fields (uplink/downlink RSSI, LQ, SNR, active antenna, RF mode, TX power).
+`crsf/frames.py` is the single source of truth for frame types: `FrameSpec(frame_type, name, abbrev, header,
+payload_sizes, handler, phase, summary, recognised_only)`. A spec with a handler is dispatched to
+`Decoder.decode_<handler>`; `recognised_only` entries are framed and named but not decoded. Two payload
+decoders exist today, `0x16` (`rc_channels_packed`) and `0x14` (`link_statistics`).
 
-Known frame types that neither branch handles fall into the trailing `else` (`crsf/pd.py:178-180`), which prints
-`Unknown packet type` and resets on the frame's *next* byte, so the rest of that frame is re-parsed as if it were
-a fresh frame boundary. This is the main source of desynchronised output on captures containing e.g. `0x28`
-DEVICE_PING or `0x29` DEVICE_INFO.
+Annotations were renumbered in M1; the ids are part of the user-visible contract:
+
+| id | class | row | content |
+| --- | --- | --- | --- |
+| 0 | `frame` | Frame | whole frame, `0xC8 24 bytes 0x16 RC chan` |
+| 1 | `address` | Frame | `To Flight controller (0xC8)` |
+| 2 | `type` | Frame | `RC channels packed (0x16)` |
+| 3 | `length` | Frame | `len 24 (type+payload+crc), payload 22` |
+| 4 | `route` | Frame | extended header only: `dest ..., origin ...` |
+| 5 | `field` | Payload | one annotation per decoded field |
+| 6 | `checksum` | Checksum | `CRC ok (0x93)` |
+| 7 | `warning` | Errors | invalid length, unknown type, truncated frame, short payload |
+| 8 | `error` | Errors | junk byte, CRC mismatch |
+
+`flush()` reports a frame that is still incomplete. libsigrokdecode has no end-of-stream callback, so a real
+session never calls it; `tests/harness.py` calls it when `flush=True` to model the end of a capture.
 
 ## Conventions to follow
 
-- **Stay a libsigrokdecode PD.** Python 3 only, standard library plus `sigrokdecode` and the PD `common.*`
-  helpers. No third-party dependencies, no pip installs, no compiled extensions.
-- Keep `api_version = 3` and the existing `id = 'crsf'`, `inputs = ['uart']` contract; stacking on `uart` is how
-  README tells users to use it.
-- Annotations currently use only class `0` (`text-verbose`). Class `1` (`text-error`) is declared
-  (`crsf/pd.py:41-44`) but never emitted, and `annotation_rows` maps both classes to the single `Normal` row.
-  Prefer emitting errors through class `1` when adding validation.
-- Match the surrounding code style: 4-space indents, `self.put(ss, es, self.out_ann, ...)`, a `reset()` helper per
-  frame. Existing lines exceed 79 columns in several places, so match nearby lines rather than reformatting the
-  file.
+- **Stay a libsigrokdecode PD.** Python 3 only, standard library plus `sigrokdecode`. No third-party
+  dependencies, no pip installs, no compiled extensions.
+- Keep `api_version = 3` and the existing `id = 'crsf'`, `inputs = ['uart']` contract; stacking on `uart` is
+  how README tells users to use it.
+- Extra modules live inside `crsf/` and are imported relatively (`from . import frames`); libsigrokdecode
+  imports the directory as a package, and in-tree decoders do the same.
+- Emit errors through class 8 and warnings through class 7, not through the payload row.
+- Match the surrounding code style: 4-space indents, `self.put(ss, es, self.out_ann, ...)`. Existing lines
+  exceed 79 columns in places, so match nearby lines rather than reformatting the file.
 - Preserve the GPLv2+ header comments; there is no `LICENSE` file to update alongside them.
 
 ## Verifying changes
@@ -110,18 +135,12 @@ tested with.
 
 ## Current gaps
 
-Left open in the header TODO block (`crsf/pd.py:20-24`) and the README:
-
-- Only channel-packed and link-statistics frames are decoded; the other `packet_type` entries are name lookups
-  only.
-- No CRC8/DVB-S2 (poly `0xD5`) validation. The last byte of every decoded frame is annotated
-  `Checksum crc8 poly 0xD5.` (`crsf/pd.py:158`, `crsf/pd.py:175`) as a label only, with no check and no
-  indication of correctness.
-- Link-statistics annotation assumes 8 UART data bits: it indexes `self.payload[1][7]` (`crsf/pd.py:165`), so a
-  capture decoded with `data_bits` below 8 raises `IndexError`.
-- Decoder state is initialised in three places — class body (`crsf/pd.py:76-80`), `__init__` (`crsf/pd.py:82-88`)
-  and `reset()` (`crsf/pd.py:90-95`) — so a new state variable must be added to all three or it will be stale
-  across frames.
-- Unused module globals `RX`/`TX` (`crsf/pd.py:28-29`) and no `metadata()` method.
-- No tests and no CI to catch any of the above; the README install instructions are a manual copy of `./crsf/`
-  into the system decoder directory.
+- Only channel-packed and link-statistics payloads are decoded. Every other type in `frames.FRAMES` is
+  `recognised_only`: it is framed, named and CRC-checked, but its payload is not decoded.
+- `0x14` link statistics still prints RSSI as a positive magnitude with a `dB` unit rather than signed `dBm`,
+  and RF mode and TX power are raw indexes; M3 owns that.
+- There are no decoder options and no `outputs`; annotation texts are the only interface.
+- Truncated frames are only reported when `flush()` is called, i.e. by the test harness, not during a live
+  sigrok session.
+- `README.md` still describes the pre-M1 decoder, and there is no `CHANGELOG.md` for the annotation
+  renumbering; M8 owns both.

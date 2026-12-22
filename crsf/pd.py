@@ -17,16 +17,42 @@
 ## along with this program; if not, see <http://www.gnu.org/licenses/>.
 ##
 
-# This implementation is incomplete. TODO items:
-# Link stats and channel packed has been implimented. More packet 
-# types needs to be implimented. 
-# Needs testing with different CRSF modes
-# Be nice to verify the CRC checksums and display if they are correct or not.
-
 import sigrokdecode as srd
 
-RX =0
-TX =0
+from . import addresses
+from . import crc8
+from . import fields
+from . import frames
+
+ANN_FRAME = 0
+ANN_ADDRESS = 1
+ANN_TYPE = 2
+ANN_LENGTH = 3
+ANN_ROUTE = 4
+ANN_FIELD = 5
+ANN_CHECKSUM = 6
+ANN_WARNING = 7
+ANN_ERROR = 8
+
+
+class State(object):
+    SYNC, LENGTH, TYPE, PAYLOAD = range(4)
+
+
+def hexbyte(value):
+    return '0x%02X' % value
+
+
+def bits_span(bits, fallback):
+    if not bits:
+        return fallback
+    return min(bit[1] for bit in bits), max(bit[2] for bit in bits)
+
+
+def address_text(value):
+    long_name, short_name = addresses.describe(value)
+    return ['To %s (%s)' % (long_name, hexbyte(value)), 'To %s' % short_name]
+
 
 class Decoder(srd.Decoder):
     api_version = 3
@@ -37,65 +63,47 @@ class Decoder(srd.Decoder):
     license = 'gplv2+'
     inputs = ['uart']
     outputs = []
-    tags = ['radio','control', 'RC']
+    tags = ['radio', 'control', 'RC']
     annotations = (
-        ('text-verbose', 'Human-readable text (verbose)'),
-        ('text-error', 'Human-readable Error text'),
+        ('frame', 'Whole frame'),
+        ('address', 'Device address'),
+        ('type', 'Frame type'),
+        ('length', 'Frame length'),
+        ('route', 'Routing'),
+        ('field', 'Payload field'),
+        ('checksum', 'Checksum'),
+        ('warning', 'Warning'),
+        ('error', 'Error'),
     )
     annotation_rows = (
-        ('normal', 'Normal', (0, 1)),
+        ('frame', 'Frame', (ANN_FRAME, ANN_ADDRESS, ANN_TYPE, ANN_LENGTH, ANN_ROUTE)),
+        ('payload', 'Payload', (ANN_FIELD,)),
+        ('checksum', 'Checksum', (ANN_CHECKSUM,)),
+        ('errors', 'Errors', (ANN_WARNING, ANN_ERROR)),
     )
 
-    sync_bytes = {
-            0xEE: ['To Transmitter Module', 'To TX Module'],
-            0xEA: ['To Handset', 'To HS'],
-            0xC8: ['To Flight Controller', 'To FC' ],
-            0xEC: ['To Receiver', 'To RX']
-    }
-
-    packet_type = { 
-    0x16: ['CRSF_FRAMETYPE_RC_CHANNELS_PACKED'],  #16 channels of 11 bit each is 176 bits
-    0x28: ['CRSF_FRAMETYPE_DEVICE_PING'],
-    0x29: ['CRSF_FRAMETYPE_DEVICE_INFO'],
-    0x2B: ['CRSF_FRAMETYPE_PARAMETER_SETTINGS_ENTRY'],
-    0x2C: ['CRSF_FRAMETYPE_PARAMETER_READ'],
-    0x2D: ['CRSF_FRAMETYPE_PARAMETER_WRITE'],
-    0x32: ['CRSF_FRAMETYPE_COMMAND'],
-    0x02: ['GPS'],
-    0x07: ['Vario'],
-    0x08: ['Battery sensor'],
-    0x09: ['Baro altitude'],
-    0x10: ['OpenTX sync'],
-    0x14: ['LINK_STATISTICS'],
-    0x1E: ['Attitude'],
-    0x21: ['Flight mode'],
-    0x2A: ['Request settings'],
-    0x3A: ['Radio'],
-    }
-
-    sync_byte = 0
-    len_byte = 0
-    count = 0
-    payload = []
-    frame_type = ''
-
     def __init__(self):
-        self.reset()
-        self.sync_byte = 0
-        self.len_byte = 0
-        self.count = 0  # Used to count through the serial bytes.
-        self.payload = [] # Holds channel data
-        self.frame_type = ''
+        self._reset_frame()
 
     def reset(self):
-        self.sync_byte = 0
-        self.len_byte = 0
-        self.count = 0
-        self.payload = []
-        self.frame_type = ''
+        self._reset_frame()
 
     def start(self):
         self.out_ann = self.register(srd.OUTPUT_ANN)
+
+    def _reset_frame(self):
+        self.state = State.SYNC
+        self.address = None
+        self.address_span = None
+        self.length = 0
+        self.length_span = None
+        self.frame_type = None
+        self.type_span = None
+        self.spec = None
+        self.extended = False
+        self.body = []
+        self.frame_start = None
+        self.last_span = None
 
     def decode(self, ss, es, data):
         ptype, rxtx, pdata = data
@@ -103,79 +111,218 @@ class Decoder(srd.Decoder):
         # For now, ignore all UART packets except the actual data packets.
         if ptype != 'DATA':
             return
-        serial_byte = pdata[0]
+        bits = pdata[1]
+        self._byte(pdata[0] & 0xFF, bits_span(bits, (ss, es)), bits)
 
-        if self.sync_byte == 0: # Start of packet sync byte
-            ann = self.sync_bytes.get(serial_byte,0)
-            if ann:
-                self.sync_byte = 1
-                self.put(ss, es, self.out_ann, [0,ann])
-                self.count = 1
-                return
-            else:
-                self.put(ss, es, self.out_ann, [0,['Unknown packet type' + str(serial_byte) ]])
-                return
-    
-        if self.count == 1:
-            if serial_byte >= 2 and serial_byte <= 62: # Within range
-                self.put(ss, es, self.out_ann, [0,['Num of bytes succeeding:' + str(serial_byte - 2)]]) # len of payload excludes first two bytes
-                self.len_byte = serial_byte 
-                self.count = 2
-                return
-            else:
-                self.put(ss, es, self.out_ann, [0,['Unknown packet type' + str(serial_byte) ]])
-                self.reset()
-                return
+    def flush(self):
+        """Report a frame that is still incomplete when the byte stream ends.
 
-        if self.count == 2: #Third byte is type
-            self.frame_type = self.packet_type.get(serial_byte,0)
-            if self.frame_type:
-                self.put(ss, es, self.out_ann, [0,self.frame_type])
-                self.count = 3
-                return
-            else:
-                self.put(ss, es, self.out_ann, [0,['Unknown packet type' + str(serial_byte) ]])
-                self.reset()
-                return
+        libsigrokdecode has no end-of-stream callback, so a real session never
+        calls this; the test harness uses it to model the end of a capture.
+        """
+        if self.state == State.SYNC or self.frame_start is None:
+            return
+        end = self.last_span[1] if self.last_span else self.frame_start
+        received = (1 if self.frame_type is not None else 0) + len(self.body)
+        self.put(self.frame_start, end, self.out_ann,
+                 [ANN_WARNING,
+                  ['Truncated frame: %s %d of %d bytes received'
+                   % (hexbyte(self.address), received, self.length),
+                   'Truncated frame']])
+        self._reset_frame()
 
-        if self.frame_type[0] == 'CRSF_FRAMETYPE_RC_CHANNELS_PACKED': #Accumilate channel data bits
-            self.payload = self.payload + pdata[1]
-            self.count = self.count + 1
-            if self.count == self.len_byte + 2 : # +1 to collect complete payload.
-                
-                for chan in range(16):
-                    chan11bits = ''
-                    chan_ss = 0
-                    chan_es = 0
-                    for bit in range(11):
-                        if bit == 0:
-                            chan_ss = self.payload[bit + (chan * 11)][1]
-                        if bit == 10:
-                            chan_es = self.payload[bit + (chan * 11)][2]
-                        chan11bits += str(self.payload[bit + (chan * 11)][0])
-                    value = int(chan11bits[::-1], 2)  # little edian 'RC' value
-                    self.put(chan_ss, chan_es, self.out_ann, [0,['Chan:' + str(chan) + ' Value:' + str(value)]])
-                self.put(ss, es, self.out_ann, [0,['Checksum crc8 poly 0xD5.']])
-                self.reset()
+    def _byte(self, value, span, bits):
+        self.last_span = span
+        while True:
+            if self.state == State.SYNC:
+                if addresses.is_address(value):
+                    self._begin_frame(value, span)
+                else:
+                    self.put(span[0], span[1], self.out_ann,
+                             [ANN_ERROR, ['Junk byte %s' % hexbyte(value),
+                                          'Junk %s' % hexbyte(value)]])
                 return
-        elif self.frame_type[0] == 'LINK_STATISTICS':
-            self.payload = self.payload + list(pdata)
-            self.count = self.count + 1
-            if self.count == self.len_byte + 2 : # +1 to collect complete payload.                
-                self.put(self.payload[1][0][1], self.payload[1][7][2], self.out_ann, [0,['Uplink RSSI 1: -' + str(self.payload[0]) + 'dB']])
-                self.put(self.payload[3][0][1], self.payload[3][7][2], self.out_ann, [0,['Uplink RSSI 2: -' + str(self.payload[2]) + 'dB']])
-                self.put(self.payload[5][0][1], self.payload[5][7][2], self.out_ann, [0,['Uplink Link Quality: '+ str(self.payload[4]) ]])
-                self.put(self.payload[7][0][1], self.payload[7][7][2], self.out_ann, [0,['Uplink SNR: ' + str(self.payload[6]) + 'dB']])
-                self.put(self.payload[9][0][1], self.payload[9][7][2], self.out_ann, [0,['Active Antenna: '+ str(self.payload[8]) ]])
-                self.put(self.payload[11][0][1], self.payload[11][7][2], self.out_ann, [0,['RF Mode: '+ str(self.payload[10]) ]])
-                self.put(self.payload[13][0][1], self.payload[13][7][2], self.out_ann, [0,['Uplink TX Power: ' + str(self.payload[12]) + ' mW']])
-                self.put(self.payload[15][0][1], self.payload[15][7][2], self.out_ann, [0,['Downlink RSSI: -' + str(self.payload[14]) + 'dB']])
-                self.put(self.payload[17][0][1], self.payload[17][7][2], self.out_ann, [0,['Downlink Link Quality: ' + str(self.payload[16]) ]])
-                self.put(self.payload[19][0][1], self.payload[19][7][2], self.out_ann, [0,['Downlink SNR: ' + str(self.payload[18]) + 'dB']])
-                self.put(ss, es, self.out_ann, [0,['Checksum crc8 poly 0xD5.']])
-                self.reset()
+            if self.state == State.LENGTH:
+                if frames.FRAME_LENGTH_MIN <= value <= frames.FRAME_LENGTH_MAX:
+                    self.length = value
+                    self.length_span = span
+                    self.state = State.TYPE
+                    return
+                self.put(span[0], span[1], self.out_ann,
+                         [ANN_WARNING, ['Invalid frame length %d' % value,
+                                        'Invalid length %d' % value]])
+                self._reset_frame()
+                continue
+            if self.state == State.TYPE:
+                self._begin_type(value, span)
                 return
+            self.body.append((value, span, bits))
+            if len(self.body) >= self.length - 1:
+                self._end_frame()
+            return
+
+    def _begin_frame(self, value, span):
+        self.address = value
+        self.address_span = span
+        self.frame_start = span[0]
+        self.state = State.LENGTH
+        self.put(span[0], span[1], self.out_ann, [ANN_ADDRESS, address_text(value)])
+
+    def _begin_type(self, value, span):
+        self.frame_type = value
+        self.type_span = span
+        self.spec = frames.get(value)
+        self.extended = frames.is_extended(value)
+        self.body = []
+        self.state = State.PAYLOAD
+        self._emit_length()
+        if self.spec is not None:
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_TYPE, ['%s (%s)' % (self.spec.name, hexbyte(value)),
+                                 '%s (%s)' % (self.spec.abbrev, hexbyte(value))]])
+
+    def _payload_size(self):
+        routing = 2 if self.extended else 0
+        return max(self.length - 2 - routing, 0)
+
+    def _emit_length(self):
+        if self.extended and self.length < 4:
+            self.put(self.length_span[0], self.length_span[1], self.out_ann,
+                     [ANN_WARNING,
+                      ['Extended frame length %d is too short for the routing bytes'
+                       % self.length, 'Length %d too short' % self.length]])
+        layout = 'type+routing+payload+crc' if self.extended else 'type+payload+crc'
+        self.put(self.length_span[0], self.length_span[1], self.out_ann,
+                 [ANN_LENGTH, ['len %d (%s), payload %d'
+                               % (self.length, layout, self._payload_size()),
+                               'len %d' % self.length]])
+
+    def _end_frame(self):
+        body = self.body
+        frame_end = body[-1][1][1]
+        if self.extended:
+            if len(body) < 3:
+                self.put(self.frame_start, frame_end, self.out_ann,
+                         [ANN_WARNING,
+                          ['Truncated extended frame with %d byte(s) after the type'
+                           % len(body), 'Truncated frame']])
+                self._reset_frame()
+                return
+            destination = body[0]
+            origin = body[1]
+            payload = body[2:-1]
+            checksum = body[-1]
         else:
-            self.put(ss, es, self.out_ann, [0,['Unknown packet type' + str(serial_byte) ]])
-            self.reset()
+            destination = None
+            origin = None
+            payload = body[:-1]
+            checksum = body[-1]
 
+        expected = crc8.crc8(self._crc_bytes(body))
+        ok = expected == checksum[0]
+        if self.extended:
+            self._emit_route(destination, origin)
+        self._emit_checksum(checksum, expected, ok)
+        self._emit_frame(frame_end, ok)
+        self._emit_payload(payload, frame_end)
+        self._reset_frame()
+
+    def _crc_bytes(self, body):
+        return bytes(bytearray([self.frame_type] + [entry[0] for entry in body[:-1]]))
+
+    def _emit_route(self, destination, origin):
+        dest_long, dest_short = addresses.describe(destination[0])
+        origin_long, origin_short = addresses.describe(origin[0])
+        self.put(destination[1][0], origin[1][1], self.out_ann,
+                 [ANN_ROUTE,
+                  ['dest %s (%s), origin %s (%s)'
+                   % (dest_long, hexbyte(destination[0]),
+                      origin_long, hexbyte(origin[0])),
+                   'dest %s, origin %s' % (dest_short, origin_short)]])
+
+    def _emit_checksum(self, checksum, expected, ok):
+        if ok:
+            texts = ['CRC ok (%s)' % hexbyte(expected), 'CRC ok']
+            class_id = ANN_CHECKSUM
+        else:
+            texts = ['CRC error (expected %s, got %s)'
+                     % (hexbyte(expected), hexbyte(checksum[0])), 'CRC error']
+            class_id = ANN_ERROR
+        self.put(checksum[1][0], checksum[1][1], self.out_ann, [class_id, texts])
+
+    def _emit_frame(self, frame_end, ok):
+        if self.spec is None:
+            return
+        text = '%s %d bytes %s %s' % (hexbyte(self.address), self.length,
+                                      hexbyte(self.frame_type), self.spec.abbrev)
+        if not ok:
+            text += ', CRC error'
+        self.put(self.frame_start, frame_end, self.out_ann,
+                 [ANN_FRAME, [text, '%s %d bytes' % (hexbyte(self.address), self.length)]])
+
+    def _emit_payload(self, payload, frame_end):
+        spec = self.spec
+        if spec is None:
+            self.put(self.frame_start, frame_end, self.out_ann,
+                     [ANN_WARNING,
+                      ['Type %s (unknown, %d payload bytes)'
+                       % (hexbyte(self.frame_type), len(payload)),
+                       'Type %s unknown' % hexbyte(self.frame_type)]])
+            return
+        if spec.recognised_only or not spec.handler:
+            return
+        handler = getattr(self, 'decode_' + spec.handler, None)
+        if handler is None:
+            self.put(self.frame_start, frame_end, self.out_ann,
+                     [ANN_WARNING, ['No payload decoder for %s' % hexbyte(self.frame_type),
+                                    'No decoder']])
+            return
+        handler(payload)
+
+    def _payload_span(self, payload):
+        if payload:
+            return payload[0][1][0], payload[-1][1][1]
+        return self.type_span
+
+    def _put_field(self, span, text):
+        self.put(span[0], span[1], self.out_ann, [ANN_FIELD, [text]])
+
+    def decode_rc_channels_packed(self, payload):
+        bits = [bit for entry in payload for bit in entry[2]]
+        if len(bits) < 176:
+            span = self._payload_span(payload)
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_WARNING,
+                      ['RC channels need 22 payload bytes, got %d' % len(payload),
+                       'Short RC payload']])
+            return
+        for chan in range(16):
+            chan_bits = bits[chan * 11:chan * 11 + 11]
+            value = 0
+            for index, bit in enumerate(chan_bits):
+                value |= bit[0] << index
+            self.put(chan_bits[0][1], chan_bits[-1][2], self.out_ann,
+                     [ANN_FIELD, ['Chan:%d Value:%d' % (chan, value)]])
+
+    def decode_link_statistics(self, payload):
+        data = bytes(bytearray(entry[0] for entry in payload))
+        if len(data) < 10:
+            span = self._payload_span(payload)
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_WARNING,
+                      ['Link statistics need 10 payload bytes, got %d' % len(data),
+                       'Short link statistics']])
+            return
+        spans = [entry[1] for entry in payload]
+        value = [fields.u8(data, index) for index in range(10)]
+        snr = [fields.signed(value[3], 8), fields.signed(value[9], 8)]
+        self._put_field(spans[0], 'Uplink RSSI 1: %s' % fields.format_signed(-value[0], 'dB'))
+        self._put_field(spans[1], 'Uplink RSSI 2: %s' % fields.format_signed(-value[1], 'dB'))
+        self._put_field(spans[2], 'Uplink Link Quality: %d' % value[2])
+        self._put_field(spans[3], 'Uplink SNR: %s' % fields.format_signed(snr[0], 'dB'))
+        self._put_field(spans[4], 'Active Antenna: %d' % value[4])
+        self._put_field(spans[5], 'RF Mode: %d' % value[5])
+        self._put_field(spans[6], 'Uplink TX Power: %d mW' % value[6])
+        self._put_field(spans[7], 'Downlink RSSI: %s' % fields.format_signed(-value[7], 'dB'))
+        self._put_field(spans[8], 'Downlink Link Quality: %d' % value[8])
+        self._put_field(spans[9], 'Downlink SNR: %s' % fields.format_signed(snr[1], 'dB'))
