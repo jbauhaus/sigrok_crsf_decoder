@@ -24,6 +24,7 @@ from . import crc8
 from . import frames
 from .payloads import link_stats
 from .payloads import rc_channels
+from .payloads import rcs
 from .payloads import telemetry
 
 ANN_FRAME = 0
@@ -86,9 +87,11 @@ class Decoder(srd.Decoder):
 
     def __init__(self):
         self._reset_frame()
+        self._reset_state()
 
     def reset(self):
         self._reset_frame()
+        self._reset_state()
 
     def start(self):
         self.out_ann = self.register(srd.OUTPUT_ANN)
@@ -106,6 +109,13 @@ class Decoder(srd.Decoder):
         self.body = []
         self.frame_start = None
         self.last_span = None
+        self.destination = None
+        self.destination_span = None
+        self.origin = None
+
+    def _reset_state(self):
+        self.param_chunks = {}
+        self.param_info = {}
 
     def decode(self, ss, es, data):
         ptype, rxtx, pdata = data
@@ -219,6 +229,11 @@ class Decoder(srd.Decoder):
             origin = None
             payload = body[:-1]
             checksum = body[-1]
+
+        if destination is not None:
+            self.destination = destination[0]
+            self.destination_span = destination[1]
+            self.origin = origin[0]
 
         expected = crc8.crc8(self._crc_bytes(body))
         ok = expected == checksum[0]
@@ -412,18 +427,47 @@ class Decoder(srd.Decoder):
         data = bytes(bytearray(entry[0] for entry in payload))
         entries, warnings = module.decode(frame_type, data)
         spans = [entry[1] for entry in payload]
+        self._emit_fields(entries, spans)
+        self._emit_warnings(warnings, spans, self._payload_span(payload))
+
+    def _emit_fields(self, entries, spans):
         for entry in entries:
             if entry.offset >= len(spans):
                 continue
             last = min(entry.offset + entry.size, len(spans)) - 1
             self.put(spans[entry.offset][0], spans[last][1], self.out_ann,
                      [ANN_FIELD, [entry.text]])
+
+    def _emit_warnings(self, warnings, spans, fallback):
         for offset, texts in warnings:
             if offset is None or offset >= len(spans):
-                span = self._payload_span(payload)
+                span = fallback
             else:
                 span = spans[offset]
             self.put(span[0], span[1], self.out_ann, [ANN_WARNING, texts])
+
+    def _emit_checksums(self, checksums, spans):
+        for entry in checksums:
+            if entry.offset >= len(spans):
+                continue
+            last = min(entry.offset + entry.size, len(spans)) - 1
+            if entry.ok:
+                texts = ['Command CRC ok (%s)' % hexbyte(entry.expected),
+                         'Command CRC ok']
+                class_id = ANN_CHECKSUM
+            else:
+                texts = ['Command CRC error (expected %s, got %s)'
+                         % (hexbyte(entry.expected), hexbyte(entry.got)),
+                         'Command CRC error']
+                class_id = ANN_ERROR
+            self.put(spans[entry.offset][0], spans[last][1], self.out_ann,
+                     [class_id, texts])
+
+    def _span_of(self, spans, fallback):
+        """Return the span covering every entry of ``spans``."""
+        if not spans:
+            return fallback
+        return spans[0][0], spans[-1][1]
 
     def _decode_link_stats(self, frame_type, payload):
         self._decode_payload(link_stats, frame_type, payload)
@@ -442,3 +486,73 @@ class Decoder(srd.Decoder):
 
     def decode_telemetry(self, payload):
         self._decode_payload(telemetry, self.frame_type, payload)
+
+    def decode_device_ping(self, payload):
+        if self.destination is None:
+            return
+        long_name, short_name = addresses.describe(self.destination)
+        self.put(self.destination_span[0], self.destination_span[1],
+                 self.out_ann,
+                 [ANN_FIELD,
+                  ['Ping target: %s (%s)' % (long_name,
+                                             hexbyte(self.destination)),
+                   'Ping %s' % short_name]])
+
+    def decode_device_info(self, payload):
+        self._decode_payload(rcs, rcs.DEVICE_INFO, payload)
+
+    def decode_param_read(self, payload):
+        self._decode_payload(rcs, rcs.PARAM_READ, payload)
+
+    def decode_param_entry(self, payload):
+        data = bytes(bytearray(entry[0] for entry in payload))
+        spans = [entry[1] for entry in payload]
+        number, remaining, body = rcs.split_chunk(data)
+        if number is None:
+            whole = self._payload_span(payload)
+            self.put(whole[0], whole[1], self.out_ann,
+                     [ANN_WARNING,
+                      ['Parameter entry needs 2 payload bytes for its chunk '
+                       'header, got %d' % len(data), 'Short parameter entry']])
+            return
+        if remaining:
+            plural = '' if remaining == 1 else 's'
+            texts = ['Param %d: %d chunk%s remaining'
+                     % (number, remaining, plural),
+                     'Param %d: %d left' % (number, remaining)]
+        else:
+            texts = ['Param %d: last chunk' % number, 'Param %d: last' % number]
+        self.put(spans[0][0], spans[1][1], self.out_ann, [ANN_FIELD, texts])
+        pending = self.param_chunks.setdefault(number, {'data': [], 'spans': []})
+        pending['data'].extend(body)
+        pending['spans'].extend(spans[2:])
+        if remaining:
+            return
+        del self.param_chunks[number]
+        assembled = bytes(bytearray(pending['data']))
+        entries, warnings, info = rcs.decode_entry(number, assembled)
+        self._emit_fields(entries, pending['spans'])
+        self._emit_warnings(warnings, pending['spans'],
+                            self._span_of(pending['spans'],
+                                          self._payload_span(payload)))
+        if info is not None:
+            self.param_info[number] = info
+
+    def decode_param_write(self, payload):
+        data = bytes(bytearray(entry[0] for entry in payload))
+        spans = [entry[1] for entry in payload]
+        info = self.param_info.get(data[0]) if data else None
+        entries, warnings = rcs.decode_write(data, info)
+        self._emit_fields(entries, spans)
+        self._emit_warnings(warnings, spans, self._payload_span(payload))
+
+    def decode_direct_command(self, payload):
+        data = bytes(bytearray(entry[0] for entry in payload))
+        spans = [entry[1] for entry in payload]
+        destination = self.destination if self.destination is not None else 0
+        origin = self.origin if self.origin is not None else 0
+        prefix = bytes(bytearray([self.frame_type, destination, origin]))
+        entries, warnings, checksums = rcs.decode_command(data, prefix)
+        self._emit_fields(entries, spans)
+        self._emit_checksums(checksums, spans)
+        self._emit_warnings(warnings, spans, self._payload_span(payload))
