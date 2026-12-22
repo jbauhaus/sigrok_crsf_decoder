@@ -162,7 +162,7 @@ def test_a_crc_error_is_flagged_but_the_payload_is_still_decoded():
         'CRC error (expected 0x93, got 0x%02X)' % bad]
     assert texts(annotations, ANN_FRAME) == [
         '0xC8 24 bytes 0x16 RC chan, CRC error']
-    channels = [int(text.split('Value:')[1])
+    channels = [int(text.split('(')[1].split(')')[0])
                 for text in texts(annotations, ANN_FIELD)]
     assert channels == list(RC_CHANNELS)
 

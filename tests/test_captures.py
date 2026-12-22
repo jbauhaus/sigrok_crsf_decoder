@@ -26,6 +26,24 @@ RC_SAMPLES = 1068239
 RC_FRAME = bytes(bytearray.fromhex(
     'C8 18 16 DE F3 1E 2C C0 F7 0B F0 81 0F 7C E0 03 00 00 00 00 00 00 4C 7C E2 93'))
 RC_CHANNELS = (990, 990, 176, 992, 191, 992, 992, 992, 992, 0, 0, 0, 0, 0, 1811, 1811)
+RC_CHANNEL_FIELDS = (
+    'Ch 1: 1499us (990)',
+    'Ch 2: 1499us (990)',
+    'Ch 3: 990us (176)',
+    'Ch 4: 1500us (992)',
+    'Ch 5: 999us (191)',
+    'Ch 6: 1500us (992)',
+    'Ch 7: 1500us (992)',
+    'Ch 8: 1500us (992)',
+    'Ch 9: 1500us (992)',
+    'Ch 10: 880us (0) [unreachable]',
+    'Ch 11: 880us (0) [unreachable]',
+    'Ch 12: 880us (0) [unreachable]',
+    'Ch 13: 880us (0) [unreachable]',
+    'Ch 14: 880us (0) [unreachable]',
+    'Ch 15: 2012us (1811) [at max]',
+    'Ch 16: 2012us (1811) [at max]',
+)
 
 LINK_SAMPLES = 786980
 LINK_FRAME = bytes(bytearray.fromhex('C8 0C 14 2E 00 64 0E 00 04 02 00 00 00 28'))
@@ -48,8 +66,7 @@ RC_GOLDEN = {
     ANN_TYPE: ['RC channels packed (0x16)'],
     ANN_CHECKSUM: ['CRC ok (0x93)'],
     ANN_FRAME: ['0xC8 24 bytes 0x16 RC chan'],
-    ANN_FIELD: ['Chan:%d Value:%d' % (index, value)
-                for index, value in enumerate(RC_CHANNELS)],
+    ANN_FIELD: list(RC_CHANNEL_FIELDS),
     ANN_ROUTE: [],
     ANN_WARNING: [],
     ANN_ERROR: [],
