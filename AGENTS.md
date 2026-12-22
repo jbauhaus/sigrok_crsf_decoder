@@ -24,11 +24,12 @@ crsf/payloads/__init__.py                               payload decoder package,
 crsf/payloads/rc_channels.py                            0x16, 0x17 and 0x18 channel unpacking and scaling
 crsf/payloads/link_stats.py                             0x14, 0x15, 0x1C and 0x1D link statistics layouts
 crsf/payloads/telemetry.py                              0x02, 0x07, 0x08, 0x09, 0x1E, 0x21 and 0x23 telemetry
+crsf/payloads/rcs.py                                    0x28, 0x29, 0x2B, 0x2C, 0x2D and 0x32 remote control system
 elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr   ELRS capture: RC channels packed frame
 elrs_crsf_400Mhz_500M_single_packet_link_status.sr      ELRS capture: link statistics frame
 sikrok_crsf_screenshot.png                              PulseView screenshot used by README.md
 README.md                                               install + usage notes
-plan.md                                                 milestone plan, M0 to M4 done
+plan.md                                                 milestone plan, M0 to M5 done
 tests/                                                  pytest suite, runs without libsigrokdecode
 tests/fake/sigrokdecode/                                stand-in for the `sigrokdecode` module
 tests/harness.py                                        decoder driver, uart packet and frame builders
@@ -40,6 +41,7 @@ tests/test_framing.py                                   sync/length/type/routing
 tests/test_rc_channels.py                               channel unpacking, scaling, flags and 0x17 frames
 tests/test_link_stats.py                                link statistics layouts, enums and length rules
 tests/test_telemetry.py                                 core telemetry layouts, scalings and string handling
+tests/test_rcs.py                                       device info, parameters, chunks and direct commands
 tests/test_spans.py                                     annotation spans for data_bits 5-9
 .github/workflows/ci.yml                                pytest matrix + sigrok-cli integration job
 ```
@@ -82,7 +84,9 @@ payload_sizes, handler, phase, summary, recognised_only)`. A spec with a handler
 decoders that exist today are the channel family — `0x16` (`rc_channels_packed`), `0x18`
 (`rc_channels_packed_11b`), `0x17` (`rc_channels_subset`) — the link statistics family — `0x14`
 (`link_statistics`), `0x15` (`link_statistics_repeater`), `0x1C` (`link_statistics_rx`) and `0x1D`
-(`link_statistics_tx`) — and the core telemetry types, which share the single `telemetry` handler.
+(`link_statistics_tx`) — the core telemetry types, which share the single `telemetry` handler — and the
+remote control system types: `0x28` (`device_ping`), `0x29` (`device_info`), `0x2B` (`param_entry`),
+`0x2C` (`param_read`), `0x2D` (`param_write`) and `0x32` (`direct_command`).
 
 `crsf/payloads/link_stats.py` holds the four link statistics layouts the same way: `decode(frame_type,
 data)` returns `Field(offset, size, text)` entries and `(offset, texts)` warnings, where an offset of `None`
@@ -129,6 +133,43 @@ bits per channel and bit 7 is the digital switch flag. The channel data after th
 frame size; a remainder of bits that does not fill a channel is reported as a warning, and the digital
 switch data the spec appends after the channel bits is named by the flag but not decoded.
 
+`crsf/payloads/rcs.py` holds the extended header types. The two fixed layouts, `0x29` device information
+(46 bytes: a 32 byte name read to its terminator, the serial number, the hardware and firmware ids, the
+parameter count and version) and `0x2C` parameter read (number and chunk), use the same
+`decode(frame_type, data)` and `Field` interface as the broadcast families. The three variable ones add
+their own entry points, because `pd.py` cannot map a fixed payload offset to a sample span for them:
+
+- `decode_entry(number, body)` reads one assembled `0x2B` parameter and returns, besides its fields, the
+  `ParamInfo` (data type, name, decimal point, text selection options) that the decoder keeps per parameter
+  number. The body is the parent folder byte, the data type byte with its hidden bit, the null terminated
+  name, and then the layout of that type: value/min/max/default/step/unit for `FLOAT` and for the deprecated
+  integers at their own width, the semicolon separated options before the four indexes for a text selection,
+  text and a maximum length for a string, a `0xFF` terminated children list for a folder, an info string,
+  and status/timeout/info for a command. A type the table does not list shows its bytes as hex instead of
+  guessing, and the hidden bit is reported in the type field without changing the type.
+- `decode_write(data, info)` reads a `0x2D` value through that `ParamInfo`, falling back to the raw bytes
+  when the parameter was never described or the value is shorter than its type.
+- `decode_command(data, prefix)` names the command group and subcommand, reads the arguments the
+  specification gives that subcommand, and reports the command CRC. A `0x32` frame carries a second CRC8 in
+  its last payload byte, with polynomial `0xBA`, covering the frame type, both routing bytes, the command id
+  and the command payload, so `crc8.command_crc8()` builds its table from the polynomial at import and the
+  decoder reports the result on the checksum row (`Command CRC ok (0xNN)`, class 8 for a mismatch) next to
+  the frame CRC. The ACK group `0xFF` is read as the command it answers, an action byte (`0x00` not
+  executed, `0x01` the target took action) and an information string; the
+  `READY`/`START`/`PROGRESS`/`CONFIRM`/`POLL` enum belongs to the `COMMAND` parameter type instead.
+
+A `0x2B` parameter longer than one frame arrives split, and each chunk frame carries the parameter number
+and the number of chunks still to come rather than a chunk index. `pd.py` accumulates the bodies per
+parameter number in `self.param_chunks` and decodes the entry once, when that count reaches zero, so a
+split parameter is annotated once and its fields run from the first byte of its first chunk to the last
+byte of its last one. `self.param_info` keeps the last `ParamInfo` of each parameter number for `0x2D`.
+Both dicts live across frames, so they are initialised in `_reset_state()`, which `__init__` and `reset()`
+call next to `_reset_frame()`, rather than in the per-frame reset.
+
+The routing bytes of an extended frame are kept in the frame state (`self.destination`, `self.origin`): the
+`0x28` handler names its ping target from the destination byte, since a ping has no payload, and the `0x32`
+handler needs both bytes for the command CRC.
+
 Channel annotations honour two keys of `self.options` before the M7 option declarations exist:
 `field_units` (`raw`, `both` or `engineering`, default `both`) and `channel_index_base` (default 1, so the
 first channel is `Ch 1`). An unknown value falls back to the default instead of raising.
@@ -143,7 +184,7 @@ Annotations were renumbered in M1; the ids are part of the user-visible contract
 | 3 | `length` | Frame | `len 24 (type+payload+crc), payload 22` |
 | 4 | `route` | Frame | extended header only: `dest ..., origin ...` |
 | 5 | `field` | Payload | one annotation per decoded field, e.g. `Ch 1: 1499us (990)` |
-| 6 | `checksum` | Checksum | `CRC ok (0x93)` |
+| 6 | `checksum` | Checksum | `CRC ok (0x93)`, and `Command CRC ok (0xNN)` on a direct command |
 | 7 | `warning` | Errors | invalid length, unknown type, truncated frame, short payload |
 | 8 | `error` | Errors | junk byte, CRC mismatch |
 
@@ -194,11 +235,16 @@ tested with.
 
 ## Current gaps
 
-- Only the RC channel family (`0x16`, `0x17`, `0x18`), the link statistics family (`0x14`, `0x15`,
-  `0x1C`, `0x1D`) and the seven core telemetry types (`0x02`, `0x07`, `0x08`, `0x09`, `0x1E`, `0x21`,
-  `0x23`) are decoded. Every other type in `frames.FRAMES` is `recognised_only`: it is framed, named and
-  CRC-checked, but its payload is not decoded. M5 covers the extended header / remote configuration types
-  (`0x28`, `0x29`, `0x2B`, `0x2C`, `0x2D`, `0x32`) and M6 the rest.
+- The RC channel family (`0x16`, `0x17`, `0x18`), the link statistics family (`0x14`, `0x15`, `0x1C`,
+  `0x1D`), the seven core telemetry types (`0x02`, `0x07`, `0x08`, `0x09`, `0x1E`, `0x21`, `0x23`) and the
+  six remote control system types (`0x28`, `0x29`, `0x2B`, `0x2C`, `0x2D`, `0x32`) are decoded. Every other
+  type in `frames.FRAMES` is `recognised_only`: it is framed, named and CRC-checked, but its payload is not
+  decoded. M6 covers the remaining broadcast telemetry types and the passthrough envelopes.
+- `0x34` logging is declared with a short header by the specification although its type is above `0x28`, so
+  the type-based header rule frames it as extended. M6 must special case it before decoding the envelopes.
+- The arguments of a `0x32` subcommand are only read for the subcommands the specification documents; an
+  undocumented one shows the bytes it has left as text and then as hex.
+- A `0x2B` parameter whose chunks never complete is dropped silently when the capture ends.
 - `0x17` reports the digital switch flag but does not decode the digital switch data the spec appends
   after the channel bits.
 - The RF profile byte of `0x14`/`0x15` is decoded with the TBS enum only (4, 50 and 150 fps), so the

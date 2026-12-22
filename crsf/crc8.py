@@ -67,3 +67,37 @@ def crc8(data):
     for value in bytearray(data):
         crc = CRC8_TABLE[crc ^ value]
     return crc
+
+
+COMMAND_CRC8_POLY = 0xBA
+
+
+def build_table(polynomial):
+    """Return the 256 entry CRC8 table of ``polynomial``, init 0x00."""
+    table = []
+    for index in range(256):
+        crc = index
+        for _ in range(8):
+            if crc & 0x80:
+                crc = ((crc << 1) ^ polynomial) & 0xFF
+            else:
+                crc = (crc << 1) & 0xFF
+        table.append(crc)
+    return tuple(table)
+
+
+COMMAND_CRC8_TABLE = build_table(COMMAND_CRC8_POLY)
+
+
+def command_crc8(data):
+    """Return the ``0x32`` command CRC8 of an iterable of byte values.
+
+    A direct command carries its own CRC inside the payload, with the
+    polynomial x^7 + x^5 + x^4 + x^3 + x^1 (0xBA) rather than the frame
+    polynomial 0xD5. It covers the frame type, both routing bytes, the
+    command id and the command payload, and does not replace the frame CRC.
+    """
+    crc = 0x00
+    for value in bytearray(data):
+        crc = COMMAND_CRC8_TABLE[crc ^ value]
+    return crc

@@ -132,23 +132,25 @@ _add(FrameSpec(0x23, 'GPS home', 'GPS home', HEADER_BROADCAST, (10,),
 _add(FrameSpec(0x27, 'Reserved', 'reserved', HEADER_BROADCAST, (), '', 6,
                'reserved frame type', True))
 
-_add(FrameSpec(0x28, 'Device ping', 'Device ping', HEADER_EXTENDED, (0,), '', 5,
-               'target address', True))
-_add(FrameSpec(0x29, 'Device info', 'Device info', HEADER_EXTENDED, (46,), '', 5,
+_add(FrameSpec(0x28, 'Device ping', 'Device ping', HEADER_EXTENDED, (0,),
+               'device_ping', 5, 'target address in the destination byte'))
+_add(FrameSpec(0x29, 'Device info', 'Device info', HEADER_EXTENDED, (46,),
+               'device_info', 5,
                'device name, serial, hardware and firmware id, parameter '
-               'counts', True))
+               'counts'))
 _add(FrameSpec(0x2B, 'Parameter settings entry', 'Param entry',
-               HEADER_EXTENDED, (), '', 5,
-               'parameter number, chunks remaining, data type, value', True))
+               HEADER_EXTENDED, (), 'param_entry', 5,
+               'parameter number, chunks remaining, data type, value'))
 _add(FrameSpec(0x2C, 'Parameter settings read', 'Param read',
-               HEADER_EXTENDED, (2,), '', 5,
-               'parameter number, chunk', True))
+               HEADER_EXTENDED, (2,), 'param_read', 5,
+               'parameter number, chunk'))
 _add(FrameSpec(0x2D, 'Parameter value write', 'Param write', HEADER_EXTENDED,
-               (), '', 5, 'parameter number, value bytes', True))
+               (), 'param_write', 5, 'parameter number, value bytes'))
 _add(FrameSpec(0x2E, 'ELRS status', 'ELRS status', HEADER_EXTENDED, (), '', 6,
                'vendor extension: good and bad packet counts, flags', True))
-_add(FrameSpec(0x32, 'Direct command', 'Command', HEADER_EXTENDED, (), '', 5,
-               'command id, subcommand and arguments', True))
+_add(FrameSpec(0x32, 'Direct command', 'Command', HEADER_EXTENDED, (),
+               'direct_command', 5,
+               'command id, subcommand, arguments and command CRC'))
 _add(FrameSpec(0x34, 'Logging', 'Logging', HEADER_EXTENDED, (), '', 6,
                'raw logging payload', True))
 _add(FrameSpec(0x3A, 'Remote related', 'Remote', HEADER_EXTENDED, (), '', 6,
