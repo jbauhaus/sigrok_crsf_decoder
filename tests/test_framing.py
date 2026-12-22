@@ -239,6 +239,31 @@ def test_garbage_produces_only_warnings_and_errors():
     assert set(entry[2] for entry in annotations) <= {ANN_WARNING, ANN_ERROR}
 
 
+def test_a_recognised_but_undecoded_type_says_its_payload_is_not_decoded():
+    data = harness.frame(0xC8, 0x10, b'\xEC\x0E\x5B\x8E\x01')
+    _, annotations = decode(data)
+    assert texts(annotations, ANN_TYPE) == [
+        'VTX telemetry or OpenTX sync (0x10)']
+    assert texts(annotations, ANN_FIELD) == [
+        'VTX telemetry or OpenTX sync payload not decoded (5 bytes)']
+    assert texts(annotations, ANN_WARNING) == []
+
+
+def test_a_reserved_type_keeps_its_payload_undecoded():
+    data = harness.frame(0xC8, 0x27, b'\x01\x02')
+    _, annotations = decode(data)
+    assert texts(annotations, ANN_FIELD) == [
+        'Reserved payload not decoded (2 bytes)']
+
+
+def test_a_discontinued_type_without_a_payload_is_still_labelled():
+    data = harness.frame(0xC8, 0x0F)
+    _, annotations = decode(data)
+    assert texts(annotations, ANN_TYPE) == ['Discontinued (0x0F)']
+    assert texts(annotations, ANN_FIELD) == [
+        'Discontinued payload not decoded (0 bytes)']
+
+
 def test_every_decoded_type_names_an_implemented_handler():
     decoded = [spec for spec in frames.FRAMES.values()
                if not spec.recognised_only]
@@ -254,3 +279,5 @@ def test_the_two_capture_frame_types_are_decoded():
     assert not frames.is_extended(0x14)
     assert not frames.is_extended(0x27)
     assert frames.is_extended(0x28)
+    assert not frames.is_extended(0x34)
+    assert frames.is_extended(0x3A)

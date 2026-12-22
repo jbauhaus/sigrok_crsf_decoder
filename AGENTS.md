@@ -24,12 +24,14 @@ crsf/payloads/__init__.py                               payload decoder package,
 crsf/payloads/rc_channels.py                            0x16, 0x17 and 0x18 channel unpacking and scaling
 crsf/payloads/link_stats.py                             0x14, 0x15, 0x1C and 0x1D link statistics layouts
 crsf/payloads/telemetry.py                              0x02, 0x07, 0x08, 0x09, 0x1E, 0x21 and 0x23 telemetry
+crsf/payloads/sensors.py                                the remaining broadcast telemetry, 0x03 to 0x22, and 0x2E
+crsf/payloads/envelopes.py                              passthrough envelopes, 0x34, 0x3A, 0x3C and 0x7A-0xAC
 crsf/payloads/rcs.py                                    0x28, 0x29, 0x2B, 0x2C, 0x2D and 0x32 remote control system
 elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr   ELRS capture: RC channels packed frame
 elrs_crsf_400Mhz_500M_single_packet_link_status.sr      ELRS capture: link statistics frame
 sikrok_crsf_screenshot.png                              PulseView screenshot used by README.md
 README.md                                               install + usage notes
-plan.md                                                 milestone plan, M0 to M5 done
+plan.md                                                 milestone plan, M0 to M6 done
 tests/                                                  pytest suite, runs without libsigrokdecode
 tests/fake/sigrokdecode/                                stand-in for the `sigrokdecode` module
 tests/harness.py                                        decoder driver, uart packet and frame builders
@@ -41,6 +43,8 @@ tests/test_framing.py                                   sync/length/type/routing
 tests/test_rc_channels.py                               channel unpacking, scaling, flags and 0x17 frames
 tests/test_link_stats.py                                link statistics layouts, enums and length rules
 tests/test_telemetry.py                                 core telemetry layouts, scalings and string handling
+tests/test_telemetry_extra.py                           remaining telemetry layouts and the 0x2E ELRS status
+tests/test_envelopes.py                                 passthrough envelopes and the short header of 0x34
 tests/test_rcs.py                                       device info, parameters, chunks and direct commands
 tests/test_spans.py                                     annotation spans for data_bits 5-9
 .github/workflows/ci.yml                                pytest matrix + sigrok-cli integration job
@@ -70,7 +74,7 @@ The framing state machine is `State.SYNC/LENGTH/TYPE/PAYLOAD` with all state ini
 | --- | --- |
 | `SYNC` | any address in `addresses.ADDRESSES` or the NAT range `0x20`-`0x7F` starts a frame; anything else is a `Junk byte` error and does not consume the next byte |
 | `LENGTH` | accepts `2 <= len <= 62`; otherwise a warning, a reset, and the same byte is re-fed at `SYNC` |
-| `TYPE` | looks the type up in `frames.FRAMES` and decides broadcast (`< 0x28`) or extended (`>= 0x28`) layout |
+| `TYPE` | looks the type up in `frames.FRAMES` and takes the broadcast or extended layout from its `header`, falling back to `type >= 0x28` for an unlisted type |
 | `PAYLOAD` | collects exactly `length - 1` bytes (routing, payload and CRC) with no byte resync inside the frame |
 
 At frame end the CRC8/DVB-S2 is computed over the type byte, the routing bytes and the payload, and compared
@@ -80,13 +84,19 @@ their payload length, so they never desynchronise the parser.
 
 `crsf/frames.py` is the single source of truth for frame types: `FrameSpec(frame_type, name, abbrev, header,
 payload_sizes, handler, phase, summary, recognised_only)`. A spec with a handler is dispatched to
-`Decoder.decode_<handler>`; `recognised_only` entries are framed and named but not decoded. The payload
-decoders that exist today are the channel family — `0x16` (`rc_channels_packed`), `0x18`
-(`rc_channels_packed_11b`), `0x17` (`rc_channels_subset`) — the link statistics family — `0x14`
-(`link_statistics`), `0x15` (`link_statistics_repeater`), `0x1C` (`link_statistics_rx`) and `0x1D`
-(`link_statistics_tx`) — the core telemetry types, which share the single `telemetry` handler — and the
-remote control system types: `0x28` (`device_ping`), `0x29` (`device_info`), `0x2B` (`param_entry`),
-`0x2C` (`param_read`), `0x2D` (`param_write`) and `0x32` (`direct_command`).
+`Decoder.decode_<handler>`; `recognised_only` entries are framed and named, and `pd.py` annotates their
+payload row as `<name> payload not decoded (N bytes)` so an unhandled type is never silent. The `header` of a
+spec is what decides whether the frame carries the two routing bytes, which is how `0x34` logging keeps the
+short header the specification gives it although its type is above `0x28`; `is_extended()` only falls back to
+the `0x28` threshold for a type the registry does not list. The payload decoders are the channel family —
+`0x16` (`rc_channels_packed`), `0x18` (`rc_channels_packed_11b`), `0x17` (`rc_channels_subset`) — the link
+statistics family — `0x14` (`link_statistics`), `0x15` (`link_statistics_repeater`), `0x1C`
+(`link_statistics_rx`) and `0x1D` (`link_statistics_tx`) — the core telemetry types, which share the single
+`telemetry` handler — the remaining broadcast telemetry, which shares the `sensors` handler, the `0x2E` ELRS
+status (`elrs_status`), the remote control system types — `0x28` (`device_ping`), `0x29` (`device_info`),
+`0x2B` (`param_entry`), `0x2C` (`param_read`), `0x2D` (`param_write`) and `0x32` (`direct_command`) — and the
+passthrough envelopes (`envelope`): `0x34`, `0x3A`, `0x3C`, `0x7A`, `0x7B`, `0x7C`, `0x7D`, `0x80`, `0x88`,
+`0xAA` and `0xAC`.
 
 `crsf/payloads/link_stats.py` holds the four link statistics layouts the same way: `decode(frame_type,
 data)` returns `Field(offset, size, text)` entries and `(offset, texts)` warnings, where an offset of `None`
@@ -115,6 +125,33 @@ byte frame of the specification and a linear `int16` in the four byte frame Expr
 length picks the encoding: the registry documents `(3, 4)`, not the `(2, 4)` the plan originally guessed.
 `0x21` is a null terminated string decoded with UTF-8 replacement, labelled `(empty)` when it holds nothing
 but the terminator, and warned about when it is longer than the 16 bytes the specification gives it.
+
+`crsf/payloads/sensors.py` decodes the rest of the broadcast telemetry through the same
+`decode(frame_type, data)` entry point: `0x03` GPS time, `0x06` GPS extended, `0x0A` airspeed, `0x0B`
+heartbeat, `0x0C` RPM, `0x0D` temperature, `0x0E` voltages, `0x11` barometer, `0x12` magnetometer, `0x13`
+accel and gyro, `0x1F` MAVLink flight controller and `0x22` ESP_NOW race messages, all behind the `sensors`
+handler. The sizes the registry documents are decoded through `fit_payload()`, except the three repeated
+reading frames, whose payload is a source id followed by as many readings as fit: three byte signed for RPM,
+two byte signed centidegrees for temperature and two byte unsigned millivolts for voltages, with a leftover
+byte warned about rather than dropped silently. The `0x11` temperature is a signed 32 bit centidegree count,
+`0x12` stores three times the milligauss value so the display divides by three, `0x13` scales gyro counts by
+`INT16_MAX / 2000` degrees per second and accel counts by `INT16_MAX / 16` g, `0x06` shows its dilution of
+precision in units of 0.1, and the `0x06` track accuracy is decoded as a 0.1 degree LSB because the
+specification's wording for it ("degrees scaled with 1e-1 degrees times 10") contradicts itself. `0x1F`
+leaves its airspeed unit undefined, so that field is a raw count next to the MAVLink base mode flags and the
+autopilot and vehicle type ids, and `0x22` reads each fixed width field to its own null terminator.
+
+`0x2E` ELRS status is the one vendor extension among them: a bad packet count, a big endian good packet
+count, a flag byte whose eight bits are named (`connected`, `model mismatch`, `armed`, the error and critical
+warning bits) and a null terminated warning message, so the frame has no fixed length and is decoded on its
+own.
+
+`crsf/payloads/envelopes.py` covers the passthrough envelopes, where the inner protocol is deliberately left
+alone: the payload is shown as hex bytes with the note `(inner protocol not decoded)`, under the envelope
+name the registry gives the type. Two prefixes CRSF itself defines are read first: the big endian MSP
+sequence number of `0x7A`/`0x7B`/`0x7C`, and the sub-id of `0x3A`, whose `0x10` handset timing correction
+carries the packet rate in hertz and the offset in tenths of a microsecond. Every other sub-id is labelled
+`reserved` and its bytes are shown raw.
 
 `crsf/payloads/rc_channels.py` holds the channel family as pure functions over bytes or over a list of
 bits, so `pd.py` only maps bits back to sample spans. `unpack_channels(bits, resolution)` returns
@@ -235,13 +272,12 @@ tested with.
 
 ## Current gaps
 
-- The RC channel family (`0x16`, `0x17`, `0x18`), the link statistics family (`0x14`, `0x15`, `0x1C`,
-  `0x1D`), the seven core telemetry types (`0x02`, `0x07`, `0x08`, `0x09`, `0x1E`, `0x21`, `0x23`) and the
-  six remote control system types (`0x28`, `0x29`, `0x2B`, `0x2C`, `0x2D`, `0x32`) are decoded. Every other
-  type in `frames.FRAMES` is `recognised_only`: it is framed, named and CRC-checked, but its payload is not
-  decoded. M6 covers the remaining broadcast telemetry types and the passthrough envelopes.
-- `0x34` logging is declared with a short header by the specification although its type is above `0x28`, so
-  the type-based header rule frames it as extended. M6 must special case it before decoding the envelopes.
+- Every type in `frames.FRAMES` is decoded except `0x0F` discontinued, `0x10` VTX telemetry or OpenTX sync
+  and `0x27` reserved, which are `recognised_only`: framed, named, CRC-checked and annotated as not decoded.
+  `0x10` needs the length-based disambiguation between the TBS VTX layout and the ExpressLRS OpenTX sync
+  layout before it can be decoded honestly.
+- The passthrough envelopes (`0x34`, `0x3A`, `0x3C`, `0x7A`-`0x7D`, `0x80`, `0x88`, `0xAA`, `0xAC`) name the
+  protocol they carry and show its bytes as hex; the inner protocol is not decoded, by design.
 - The arguments of a `0x32` subcommand are only read for the subcommands the specification documents; an
   undocumented one shows the bytes it has left as text and then as hex.
 - A `0x2B` parameter whose chunks never complete is dropped silently when the capture ends.

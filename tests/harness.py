@@ -61,16 +61,21 @@ def crc8(data):
     return crc
 
 
-def frame(addr, ftype, payload=b'', crc=None, dest=None, origin=None):
+def frame(addr, ftype, payload=b'', crc=None, dest=None, origin=None,
+          extended=None):
     """Build one CRSF frame: address, length, type, [routing], payload, CRC.
 
     The length byte counts everything after itself, so the CRC is included.
     Extended header frames (type >= 0x28) carry a destination and an origin
-    address in front of the payload.
+    address in front of the payload. ``extended`` overrides that rule for the
+    types the specification frames differently, such as the short header
+    ``0x34`` logging frame.
     """
     payload = bytes(bytearray(payload))
+    if extended is None:
+        extended = ftype >= 0x28
     routing = b''
-    if ftype >= 0x28:
+    if extended:
         if dest is None or origin is None:
             raise ValueError('extended header frame 0x%02X needs dest and origin'
                              % ftype)
