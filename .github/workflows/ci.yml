@@ -58,6 +58,8 @@ jobs:
           grep -q 'Ch 1: 1499us (990)' rc.txt || { echo 'no channel annotation for the RC capture'; rc=1; }
           grep -q 'CRC ok (0x93)' rc.txt || { echo 'no checksum annotation for the RC capture'; rc=1; }
           grep -q 'Link statistics (0x14)' link.txt || { echo 'no type annotation for the link capture'; rc=1; }
-          grep -q 'Uplink RSSI 1: -46dB' link.txt || { echo 'no rssi annotation for the link capture'; rc=1; }
+          grep -q 'Uplink RSSI 1: -46dBm' link.txt || { echo 'no rssi annotation for the link capture'; rc=1; }
+          grep -q 'Uplink Link Quality: 100%' link.txt || { echo 'no link quality annotation for the link capture'; rc=1; }
+          grep -q 'Uplink TX Power: 25mW' link.txt || { echo 'no tx power annotation for the link capture'; rc=1; }
           grep -q 'CRC ok (0x28)' link.txt || { echo 'no checksum annotation for the link capture'; rc=1; }
           exit $rc
