@@ -48,15 +48,15 @@ RC_CHANNEL_FIELDS = (
 LINK_SAMPLES = 786980
 LINK_FRAME = bytes(bytearray.fromhex('C8 0C 14 2E 00 64 0E 00 04 02 00 00 00 28'))
 LINK_FIELDS = (
-    'Uplink RSSI 1: -46dB',
-    'Uplink RSSI 2: 0dB',
-    'Uplink Link Quality: 100',
+    'Uplink RSSI 1: -46dBm',
+    'Uplink RSSI 2: 0dBm',
+    'Uplink Link Quality: 100%',
     'Uplink SNR: 14dB',
-    'Active Antenna: 0',
-    'RF Mode: 4',
-    'Uplink TX Power: 2 mW',
-    'Downlink RSSI: 0dB',
-    'Downlink Link Quality: 0',
+    'Active Antenna: 1',
+    'RF Profile: unknown (4)',
+    'Uplink TX Power: 25mW',
+    'Downlink RSSI: 0dBm',
+    'Downlink Link Quality: 0%',
     'Downlink SNR: 0dB',
 )
 

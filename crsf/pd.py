@@ -21,8 +21,8 @@ import sigrokdecode as srd
 
 from . import addresses
 from . import crc8
-from . import fields
 from . import frames
+from .payloads import link_stats
 from .payloads import rc_channels
 
 ANN_FRAME = 0
@@ -410,25 +410,27 @@ class Decoder(srd.Decoder):
                        'channels' % (leftover, resolution),
                        '%d undecoded bits' % leftover]])
 
-    def decode_link_statistics(self, payload):
+    def _decode_link_stats(self, frame_type, payload):
         data = bytes(bytearray(entry[0] for entry in payload))
-        if len(data) < 10:
-            span = self._payload_span(payload)
-            self.put(span[0], span[1], self.out_ann,
-                     [ANN_WARNING,
-                      ['Link statistics need 10 payload bytes, got %d' % len(data),
-                       'Short link statistics']])
-            return
+        fields_out, warnings = link_stats.decode(frame_type, data)
         spans = [entry[1] for entry in payload]
-        value = [fields.u8(data, index) for index in range(10)]
-        snr = [fields.signed(value[3], 8), fields.signed(value[9], 8)]
-        self._put_field(spans[0], 'Uplink RSSI 1: %s' % fields.format_signed(-value[0], 'dB'))
-        self._put_field(spans[1], 'Uplink RSSI 2: %s' % fields.format_signed(-value[1], 'dB'))
-        self._put_field(spans[2], 'Uplink Link Quality: %d' % value[2])
-        self._put_field(spans[3], 'Uplink SNR: %s' % fields.format_signed(snr[0], 'dB'))
-        self._put_field(spans[4], 'Active Antenna: %d' % value[4])
-        self._put_field(spans[5], 'RF Mode: %d' % value[5])
-        self._put_field(spans[6], 'Uplink TX Power: %d mW' % value[6])
-        self._put_field(spans[7], 'Downlink RSSI: %s' % fields.format_signed(-value[7], 'dB'))
-        self._put_field(spans[8], 'Downlink Link Quality: %d' % value[8])
-        self._put_field(spans[9], 'Downlink SNR: %s' % fields.format_signed(snr[1], 'dB'))
+        for entry in fields_out:
+            self._put_field(spans[entry.offset], entry.text)
+        for offset, texts in warnings:
+            if offset is None:
+                span = self._payload_span(payload)
+            else:
+                span = spans[offset]
+            self.put(span[0], span[1], self.out_ann, [ANN_WARNING, texts])
+
+    def decode_link_statistics(self, payload):
+        self._decode_link_stats(link_stats.LINK_STATISTICS, payload)
+
+    def decode_link_statistics_repeater(self, payload):
+        self._decode_link_stats(link_stats.LINK_STATISTICS_REPEATER, payload)
+
+    def decode_link_statistics_rx(self, payload):
+        self._decode_link_stats(link_stats.LINK_STATISTICS_RX, payload)
+
+    def decode_link_statistics_tx(self, payload):
+        self._decode_link_stats(link_stats.LINK_STATISTICS_TX, payload)

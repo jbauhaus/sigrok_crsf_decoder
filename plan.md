@@ -339,11 +339,22 @@ frame whose payload is one byte short (warning, no exception).
 
 ### M3 — Link statistics family (`0x14`, `0x15`, `0x1C`, `0x1D`)
 
-- [ ] `crsf/payloads/link_stats.py` with the four variants, each validating its lengths (`10`, `10`,
+- [x] `crsf/payloads/link_stats.py` with the four variants, each validating its lengths (`10`, `10`,
   `5|7`, `6|8`) and annotating rssi as `-46dBm`, LQ as `100%`, SNR as `14dB`.
-- [ ] Decode `rf_profile` and `tx_power` through their enums (spec order, unknown index labelled
+- [x] Decode `rf_profile` and `tx_power` through their enums (spec order, unknown index labelled
   `unknown (5)`), noted as TBS vs ELRS ordering where they differ.
-- [ ] Label `0x15` as repeater and `0x1C`/`0x1D` as RX/TX side.
+- [x] Label `0x15` as repeater and `0x1C`/`0x1D` as RX/TX side.
+
+Done as `decode(frame_type, data)` returning `Field(offset, size, text)` entries and `(offset, texts)`
+warnings, so `pd.py` only maps each offset to its byte span and the four frame types need nothing beyond a
+one line `decode_<handler>` each. The layout decides how much is decoded: a payload between two accepted
+sizes decodes the smaller one and reports `(+1 trailing byte)`, a payload shorter than the smallest one
+decodes nothing and warns. `0x1D`'s frame rate counts ten frames per second per unit, and the antenna byte
+is reported one-based. Unmapped enum indexes are labelled `unknown (n)` in their own field but are *not*
+warned about: the RF profile in the committed ELRS capture is index `4`, past the TBS table's `150fps`,
+because ELRS writes its own air rate index into that byte, so an `Errors` entry on every valid ELRS frame
+would be noise. The label carries the information instead, and the existing rule that a valid frame
+annotates no warning still holds.
 
 Tests: `test_link_stats.py` — the committed `0x14` frame as a golden vector, the 5-byte and 6-byte legacy
 `0x1C`/`0x1D` forms, an unknown enum index, and a payload one byte too long (annotation still emitted,
