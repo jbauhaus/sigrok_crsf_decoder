@@ -38,10 +38,8 @@ error, because ELRS modules write their own air rate index
 follow the TBS one, so flagging every ELRS frame would be noise.
 """
 
-import collections
-
 from .. import fields
-from .. import frames
+from . import Field, fit_payload
 
 LINK_STATISTICS = 0x14
 LINK_STATISTICS_REPEATER = 0x15
@@ -58,8 +56,6 @@ LAYOUTS = {
     LINK_STATISTICS_RX: (5, 7),
     LINK_STATISTICS_TX: (6, 8),
 }
-
-Field = collections.namedtuple('Field', 'offset size text')
 
 
 def rf_profile_text(index):
@@ -137,32 +133,6 @@ BUILDERS = {
 }
 
 
-def label(frame_type):
-    """Return the frame name the length warnings are phrased with."""
-    spec = frames.get(frame_type)
-    if spec is not None and spec.name:
-        return spec.name
-    return 'Link statistics'
-
-
-def sizes_text(layout):
-    """Return ``10`` or ``5 or 7`` for a layout."""
-    sizes = ['%d' % size for size in sorted(layout)]
-    if len(sizes) == 1:
-        return sizes[0]
-    return ', '.join(sizes[:-1]) + ' or ' + sizes[-1]
-
-
-def _length_warning(frame_type, layout, length, fitted):
-    trailing = length - fitted
-    return (None, ['%s has %d payload bytes, expected %s '
-                   '(+%d trailing byte%s)'
-                   % (label(frame_type), length, sizes_text(layout), trailing,
-                      '' if trailing == 1 else 's'),
-                   '%d payload bytes, %d extra'
-                   % (length, trailing)])
-
-
 def decode(frame_type, data):
     """Return ``(fields, warnings)`` for a link statistics payload.
 
@@ -175,19 +145,9 @@ def decode(frame_type, data):
     layout = LAYOUTS.get(frame_type)
     if layout is None:
         return [], []
-    data = bytes(bytearray(data))
-    smallest = min(layout)
-    if len(data) < smallest:
-        return [], [(None, ['%s need %d payload bytes, got %d'
-                            % (label(frame_type), smallest, len(data)),
-                            'Short %s' % label(frame_type).lower()])]
-    length = len(data)
-    fitted = max(size for size in layout if size <= length)
-    warnings = []
-    if length not in layout:
-        warnings.append(_length_warning(frame_type, layout, length, fitted))
-    missing = max(layout) - length
-    padded = data + bytes(bytearray(missing if missing > 0 else 0))
+    padded, fitted, warnings = fit_payload(frame_type, data, layout)
+    if not fitted:
+        return [], warnings
     entries = BUILDERS[frame_type](padded)
     decoded = [entry for entry in entries if entry.offset + entry.size <= fitted]
     return decoded, warnings

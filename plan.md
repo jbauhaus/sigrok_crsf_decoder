@@ -196,7 +196,7 @@ the spec section before the handler's length assertion is frozen.
 | `0x06` | GPS extended | 20 | fix type, N/E/V speed (cm/s), accuracies, ellipsoid altitude, h/v DOP | 6 |
 | `0x07` | Vario | 2 | vertical speed (cm/s) | 4 |
 | `0x08` | Battery sensor | 8 (+1 opt) | voltage (V), current (A), capacity (mAh), remaining (%), sensor id | 4 |
-| `0x09` | Baro altitude & vspeed | 2 or 4 | packed altitude (m, MSB-selectable scale), vertical speed (cm/s) | 4 |
+| `0x09` | Baro altitude & vspeed | 3 or 4 | packed altitude (m, MSB-selectable scale), vertical speed (log packed byte, or ExpressLRS linear cm/s) | 4 |
 | `0x0A` | Airspeed | 2 | speed (km/h) | 6 |
 | `0x0B` | Heartbeat | 2 *verify* | origin address | 6 |
 | `0x0C` | RPM | 1+3n | source id, RPM values (signed, reverse rotation) | 6 |
@@ -362,14 +362,25 @@ warning added, extra bytes shown as `+1 trailing byte`).
 
 ### M4 — Core telemetry (`0x02`, `0x07`, `0x08`, `0x09`, `0x1E`, `0x21`, `0x23`)
 
-- [ ] One module per family or one `telemetry.py` with a handler per type, all using `fields.py` readers.
-- [ ] Units: lat/lon in degrees (7 decimals from `/1e7`), altitude in m relative to the −1000 m offset,
+- [x] One module per family or one `telemetry.py` with a handler per type, all using `fields.py` readers.
+- [x] Units: lat/lon in degrees (7 decimals from `/1e7`), altitude in m relative to the −1000 m offset,
   attitude in degrees from 100 µrad LSB, battery V/A/mAh/%.
-- [ ] `0x21` flight mode: null-terminated string, truncated/invalid UTF-8 replaced rather than raising.
+- [x] `0x21` flight mode: null-terminated string, truncated/invalid UTF-8 replaced rather than raising.
 
 Tests: `test_telemetry.py` — one table-driven case per type with a hand-computed expected annotation list
 (including negative altitude below the offset, south/west coordinates, full-scale attitude, empty flight-mode
 string, and a 32-byte string that exceeds the documented maximum).
+
+Done as one module, `crsf/payloads/telemetry.py`, with `decode(frame_type, data)` returning the same
+`Field`/warnings pair as `link_stats`, so `pd.py` maps payload offsets to sample spans once for both
+families and the seven types share a single `telemetry` handler that dispatches on the frame type. The
+length rules are now `crsf/payloads/__init__.py`, because `0x08` (8 or 9) and `0x09` (3 or 4) have the same
+two-size layouts as `0x1C` and `0x1D`; `pd.py` also covers the whole byte range of a field (`size` bytes
+from `offset`) instead of its first byte, which multi-byte telemetry readings need. `0x09` is three bytes in
+the specification, with a logarithmically packed vertical speed byte, and four in ExpressLRS, with a linear
+`int16`; both are accepted and the payload length selects the encoding, so the registry documents `(3, 4)`
+rather than the `(2, 4)` guessed above. `0x21` decodes to `(empty)` when it holds only the terminator, and
+warns past the 16 bytes the specification gives it instead of truncating.
 
 ### M5 — Extended header / remote configuration (`0x28`, `0x29`, `0x2B`, `0x2C`, `0x2D`, `0x32`)
 
