@@ -8,13 +8,15 @@ does, so no sigrok installation is needed to exercise the decoder.
 import sigrokdecode as srd
 
 
-def run(decoder_cls, packets, options=None):
+def run(decoder_cls, packets, options=None, flush=False):
     """Decode ``packets`` and return ``(decoder, annotations)``.
 
     ``packets`` is a sequence of ``(startsample, endsample, data)`` tuples as
     the parent decoder would pass them. ``annotations`` is normalised to
     ``[(startsample, endsample, class_id, text)]`` with the longest text of
-    each annotation chosen, in emission order.
+    each annotation chosen, in emission order. ``flush`` reports a frame that
+    is still incomplete, which models the end of a capture: libsigrokdecode
+    has no end-of-stream callback of its own.
     """
     decoder = decoder_cls()
     if options is not None:
@@ -22,6 +24,8 @@ def run(decoder_cls, packets, options=None):
     decoder.start()
     for startsample, endsample, data in packets:
         decoder.decode(startsample, endsample, data)
+    if flush:
+        decoder.flush()
     return decoder, annotations(decoder)
 
 
