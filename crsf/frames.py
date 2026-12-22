@@ -99,8 +99,8 @@ _add(FrameSpec(0x14, 'Link statistics', 'Link stats', HEADER_BROADCAST, (10,),
                'link_statistics', 3,
                'uplink and downlink RSSI, LQ, SNR, antenna, RF mode, TX power'))
 _add(FrameSpec(0x15, 'Link statistics repeater', 'Link stats rpt',
-               HEADER_BROADCAST, (10,), '', 3,
-               'repeater link statistics', True))
+               HEADER_BROADCAST, (10,), 'link_statistics_repeater', 3,
+               'repeater link statistics: uplink is the repeater to UAV hop'))
 _add(FrameSpec(0x16, 'RC channels packed', 'RC chan', HEADER_BROADCAST, (22,),
                'rc_channels_packed', 2,
                '16 channels of 11 bit each, little endian'))
@@ -112,9 +112,11 @@ _add(FrameSpec(0x18, 'RC channels packed 11 bit', 'RC chan 11b',
                HEADER_BROADCAST, (22,), 'rc_channels_packed_11b', 2,
                'deprecated 16 channel layout using the subset conversion'))
 _add(FrameSpec(0x1C, 'Link statistics RX', 'Link RX', HEADER_BROADCAST,
-               (5, 7), '', 3, 'receiver side link statistics', True))
+               (5, 7), 'link_statistics_rx', 3,
+               'receiver side link statistics, 5 bytes or 7 with antenna 2'))
 _add(FrameSpec(0x1D, 'Link statistics TX', 'Link TX', HEADER_BROADCAST,
-               (6, 8), '', 3, 'transmitter side link statistics', True))
+               (6, 8), 'link_statistics_tx', 3,
+               'transmitter side link statistics, 6 bytes or 8 with antenna 2'))
 _add(FrameSpec(0x1E, 'Attitude', 'Attitude', HEADER_BROADCAST, (6,), '', 4,
                'pitch, roll, yaw', True))
 _add(FrameSpec(0x1F, 'MAVLink flight controller', 'MAVLink FC',
