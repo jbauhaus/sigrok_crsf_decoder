@@ -290,18 +290,18 @@ Acceptance: CI green on all Python versions; capture tests reproduce the values 
 
 ### M1 — Framing correctness
 
-- [ ] `crsf/addresses.py`: full device address table (broadcast, cloud, USB, BT/WiFi, VRX, NAT range,
+- [x] `crsf/addresses.py`: full device address table (broadcast, cloud, USB, BT/WiFi, VRX, NAT range,
   OSD, ESCs 1–8, current sensor, GPS, blackbox, FC, race tag, VTX, RC, repeater RX/TX, TX module, ELRS Lua)
   with long/short names.
-- [ ] `crsf/crc8.py`: table-driven DVB-S2 CRC8, `crc8(bytes) -> int`, plus the published table as a
+- [x] `crsf/crc8.py`: table-driven DVB-S2 CRC8, `crc8(bytes) -> int`, plus the published table as a
   module-level constant so tests can compare against the spec table directly.
-- [ ] Rewrite the framing state machine (`State.SYNC/LENGTH/TYPE/PAYLOAD`), extended-header awareness,
+- [x] Rewrite the framing state machine (`State.SYNC/LENGTH/TYPE/PAYLOAD`), extended-header awareness,
   `_reset_frame()`, re-feed-on-error semantics, and the CRC annotation.
-- [ ] Emit `warning`/`error` classes for invalid length, unknown type, truncated frame and CRC mismatch;
+- [x] Emit `warning`/`error` classes for invalid length, unknown type, truncated frame and CRC mismatch;
   fill the `Frame`/`Errors` rows (fixes D2, D4, D7, D9).
-- [ ] Byte spans from bit spans so `data_bits` 5–9 works (fixes D5).
-- [ ] `crsf/fields.py`: typed readers and sign-safe formatters (fixes D8's `-0dB`).
-- [ ] Keep the two implemented payload decoders working through the new registry (D1, D3, D6).
+- [x] Byte spans from bit spans so `data_bits` 5–9 works (fixes D5).
+- [x] `crsf/fields.py`: typed readers and sign-safe formatters (fixes D8's `-0dB`).
+- [x] Keep the two implemented payload decoders working through the new registry (D1, D3, D6).
 
 Tests: `test_crc8.py` (known-answer vectors taken from the spec's table and from both captures; empty input;
 single-bit-flip detection), `test_framing.py` (valid/invalid length, junk bytes between frames, unknown type

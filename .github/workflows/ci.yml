@@ -54,8 +54,10 @@ jobs:
             -i elrs_crsf_400Mhz_500M_single_packet_link_status.sr \
             -P 'uart:rx=0:baudrate=115200,crsf' > link.txt 2>&1 || rc=1
           cat link.txt
-          grep -q 'To Flight Controller' rc.txt || { echo 'no frame annotation for the RC capture'; rc=1; }
+          grep -q 'To Flight controller (0xC8)' rc.txt || { echo 'no address annotation for the RC capture'; rc=1; }
           grep -q 'Chan:0 Value:990' rc.txt || { echo 'no channel annotation for the RC capture'; rc=1; }
-          grep -q 'LINK_STATISTICS' link.txt || { echo 'no frame annotation for the link capture'; rc=1; }
+          grep -q 'CRC ok (0x93)' rc.txt || { echo 'no checksum annotation for the RC capture'; rc=1; }
+          grep -q 'Link statistics (0x14)' link.txt || { echo 'no type annotation for the link capture'; rc=1; }
           grep -q 'Uplink RSSI 1: -46dB' link.txt || { echo 'no rssi annotation for the link capture'; rc=1; }
+          grep -q 'CRC ok (0x28)' link.txt || { echo 'no checksum annotation for the link capture'; rc=1; }
           exit $rc
