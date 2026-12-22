@@ -315,15 +315,22 @@ Acceptance: no `IndexError`/`AttributeError` for any `data_bits`; a stream of ga
 
 ### M2 — RC channels family (`0x16`, `0x18`, `0x17`)
 
-- [ ] Extract to `crsf/payloads/rc_channels.py`: `unpack_11bit_channels(payload) -> [int]`,
+- [x] Extract to `crsf/payloads/rc_channels.py`: `unpack_11bit_channels(payload) -> [int]`,
   `ticks_to_us(v) -> float` using the spec's `(v - 992) * 5 / 8 + 1500`, and channel range flags
   (below `172`, above `1811`, unreachable `0`, failsafe-ish `1811`).
-- [ ] Annotate per channel: `Ch 1: 1499us (990)`, 1-based numbering by default, `raw`/`both`/`engineering`
+- [x] Annotate per channel: `Ch 1: 1499us (990)`, 1-based numbering by default, `raw`/`both`/`engineering`
   honoured.
-- [ ] Subset frames (`0x17`): resolve the starting channel, resolution config and digital switch bits; skip
+- [x] Subset frames (`0x17`): resolve the starting channel, resolution config and digital switch bits; skip
   gracefully when the payload does not divide evenly.
-- [ ] Cross-check per-channel spans so each annotation covers exactly its 11 bits (partially across byte
+- [x] Cross-check per-channel spans so each annotation covers exactly its 11 bits (partially across byte
   boundaries).
+
+Done as `unpack_channels(bits, resolution)` (leaving a partial channel out), `subset_scale()` /
+`subset_ticks_to_us()` for the 0x17 `x * S + 988` conversion and `channel_flags()`. The range flags compare
+pulse widths, not raw ticks, so a 10 to 13 bit subset channel is judged on the same scale as an 11 bit one.
+`field_units` and `channel_index_base` are read from `self.options` when present; declaring them as decoder
+options is still M7's. `0x18` is decoded through the same packed path with the 0x17 conversion, as its
+section of the spec says.
 
 Tests: `test_rc_channels.py` — the committed `0x16` frame's 16 values as a golden vector, a synthetic
 all-centre frame (all 992), extremes (`0`, `172`, `1811`), 16-channel bit-exactness against an independent
