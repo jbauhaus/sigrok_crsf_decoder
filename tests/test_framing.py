@@ -73,7 +73,8 @@ def test_an_extended_frame_annotates_its_routing_bytes():
     assert texts(annotations, ANN_TYPE) == ['Device ping (0x28)']
     assert texts(annotations, ANN_CHECKSUM) == [
         'CRC ok (0x%02X)' % harness.crc8(data[2:-1])]
-    assert texts(annotations, ANN_FIELD) == []
+    assert texts(annotations, ANN_FIELD) == [
+        'Ping target: CRSF transmitter module (0xEE)']
     assert decoder.state == State.SYNC
 
 
@@ -93,7 +94,7 @@ def test_a_device_ping_payload_is_not_read_as_routing():
         'dest all devices (0x00), origin Flight controller (0xC8)']
     assert texts(annotations, ANN_CHECKSUM) == [
         'CRC ok (0x%02X)' % harness.crc8(data[2:-1])]
-    assert texts(annotations, ANN_FIELD) == []
+    assert texts(annotations, ANN_FIELD) == ['Ping target: all devices (0x00)']
 
 
 def test_an_invalid_length_warns_and_junks_the_reused_byte():
