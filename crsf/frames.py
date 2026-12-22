@@ -59,20 +59,21 @@ def _add(spec):
     FRAMES[spec.frame_type] = spec
 
 
-_add(FrameSpec(0x02, 'GPS', 'GPS', HEADER_BROADCAST, (15,), '', 4,
+_add(FrameSpec(0x02, 'GPS', 'GPS', HEADER_BROADCAST, (15,), 'telemetry', 4,
                'latitude, longitude, groundspeed, heading, altitude, '
-               'satellites', True))
+               'satellites'))
 _add(FrameSpec(0x03, 'GPS time', 'GPS time', HEADER_BROADCAST, (9,), '', 6,
                'year, month, day, hour, minute, second, millisecond', True))
 _add(FrameSpec(0x06, 'GPS extended', 'GPS ext', HEADER_BROADCAST, (20,), '', 6,
                'fix type, speed and accuracy, ellipsoid altitude, DOP', True))
-_add(FrameSpec(0x07, 'Variometer sensor', 'Vario', HEADER_BROADCAST, (2,), '', 4,
-               'vertical speed', True))
-_add(FrameSpec(0x08, 'Battery sensor', 'Battery', HEADER_BROADCAST, (8, 9), '', 4,
-               'voltage, current, capacity used, remaining, sensor id', True))
+_add(FrameSpec(0x07, 'Variometer sensor', 'Vario', HEADER_BROADCAST, (2,),
+               'telemetry', 4, 'vertical speed'))
+_add(FrameSpec(0x08, 'Battery sensor', 'Battery', HEADER_BROADCAST, (8, 9),
+               'telemetry', 4,
+               'voltage, current, capacity used, remaining, sensor id'))
 _add(FrameSpec(0x09, 'Barometric altitude and vertical speed', 'Baro alt',
-               HEADER_BROADCAST, (2, 4), '', 4, 'packed altitude, vertical speed',
-               True))
+               HEADER_BROADCAST, (3, 4), 'telemetry', 4,
+               'packed altitude, vertical speed'))
 _add(FrameSpec(0x0A, 'Airspeed', 'Airspeed', HEADER_BROADCAST, (2,), '', 6,
                'airspeed', True))
 _add(FrameSpec(0x0B, 'Heartbeat', 'Heartbeat', HEADER_BROADCAST, (2,), '', 6,
@@ -117,17 +118,17 @@ _add(FrameSpec(0x1C, 'Link statistics RX', 'Link RX', HEADER_BROADCAST,
 _add(FrameSpec(0x1D, 'Link statistics TX', 'Link TX', HEADER_BROADCAST,
                (6, 8), 'link_statistics_tx', 3,
                'transmitter side link statistics, 6 bytes or 8 with antenna 2'))
-_add(FrameSpec(0x1E, 'Attitude', 'Attitude', HEADER_BROADCAST, (6,), '', 4,
-               'pitch, roll, yaw', True))
+_add(FrameSpec(0x1E, 'Attitude', 'Attitude', HEADER_BROADCAST, (6,),
+               'telemetry', 4, 'pitch, roll, yaw'))
 _add(FrameSpec(0x1F, 'MAVLink flight controller', 'MAVLink FC',
                HEADER_BROADCAST, (9,), '', 6,
                'airspeed, base mode, custom mode, autopilot, firmware', True))
-_add(FrameSpec(0x21, 'Flight mode', 'Flight mode', HEADER_BROADCAST, (), '', 4,
-               'flight mode string', True))
+_add(FrameSpec(0x21, 'Flight mode', 'Flight mode', HEADER_BROADCAST, (),
+               'telemetry', 4, 'flight mode string'))
 _add(FrameSpec(0x22, 'ESP_NOW race messages', 'ESP_NOW', HEADER_BROADCAST,
                (52,), '', 6, 'seat position, lap, lap times, free text', True))
-_add(FrameSpec(0x23, 'GPS home', 'GPS home', HEADER_BROADCAST, (10,), '', 4,
-               'latitude, longitude, altitude', True))
+_add(FrameSpec(0x23, 'GPS home', 'GPS home', HEADER_BROADCAST, (10,),
+               'telemetry', 4, 'latitude, longitude, altitude'))
 _add(FrameSpec(0x27, 'Reserved', 'reserved', HEADER_BROADCAST, (), '', 6,
                'reserved frame type', True))
 

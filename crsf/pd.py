@@ -24,6 +24,7 @@ from . import crc8
 from . import frames
 from .payloads import link_stats
 from .payloads import rc_channels
+from .payloads import telemetry
 
 ANN_FRAME = 0
 ANN_ADDRESS = 1
@@ -285,9 +286,6 @@ class Decoder(srd.Decoder):
             return payload[0][1][0], payload[-1][1][1]
         return self.type_span
 
-    def _put_field(self, span, text):
-        self.put(span[0], span[1], self.out_ann, [ANN_FIELD, [text]])
-
     def _option(self, name, default):
         options = getattr(self, 'options', None) or {}
         return options.get(name, default)
@@ -410,18 +408,25 @@ class Decoder(srd.Decoder):
                        'channels' % (leftover, resolution),
                        '%d undecoded bits' % leftover]])
 
-    def _decode_link_stats(self, frame_type, payload):
+    def _decode_payload(self, module, frame_type, payload):
         data = bytes(bytearray(entry[0] for entry in payload))
-        fields_out, warnings = link_stats.decode(frame_type, data)
+        entries, warnings = module.decode(frame_type, data)
         spans = [entry[1] for entry in payload]
-        for entry in fields_out:
-            self._put_field(spans[entry.offset], entry.text)
+        for entry in entries:
+            if entry.offset >= len(spans):
+                continue
+            last = min(entry.offset + entry.size, len(spans)) - 1
+            self.put(spans[entry.offset][0], spans[last][1], self.out_ann,
+                     [ANN_FIELD, [entry.text]])
         for offset, texts in warnings:
-            if offset is None:
+            if offset is None or offset >= len(spans):
                 span = self._payload_span(payload)
             else:
                 span = spans[offset]
             self.put(span[0], span[1], self.out_ann, [ANN_WARNING, texts])
+
+    def _decode_link_stats(self, frame_type, payload):
+        self._decode_payload(link_stats, frame_type, payload)
 
     def decode_link_statistics(self, payload):
         self._decode_link_stats(link_stats.LINK_STATISTICS, payload)
@@ -434,3 +439,6 @@ class Decoder(srd.Decoder):
 
     def decode_link_statistics_tx(self, payload):
         self._decode_link_stats(link_stats.LINK_STATISTICS_TX, payload)
+
+    def decode_telemetry(self, payload):
+        self._decode_payload(telemetry, self.frame_type, payload)
