@@ -105,11 +105,12 @@ _add(FrameSpec(0x16, 'RC channels packed', 'RC chan', HEADER_BROADCAST, (22,),
                'rc_channels_packed', 2,
                '16 channels of 11 bit each, little endian'))
 _add(FrameSpec(0x17, 'Subset RC channels packed', 'RC subset',
-               HEADER_BROADCAST, (), '', 2,
-               'part of the channel range at 10 to 13 bit per channel', True))
+               HEADER_BROADCAST, (), 'rc_channels_subset', 2,
+               'starting channel, 10 to 13 bit resolution and a digital '
+               'switch flag in the first payload byte'))
 _add(FrameSpec(0x18, 'RC channels packed 11 bit', 'RC chan 11b',
-               HEADER_BROADCAST, (22,), '', 2,
-               'deprecated 16 channel layout', True))
+               HEADER_BROADCAST, (22,), 'rc_channels_packed_11b', 2,
+               'deprecated 16 channel layout using the subset conversion'))
 _add(FrameSpec(0x1C, 'Link statistics RX', 'Link RX', HEADER_BROADCAST,
                (5, 7), '', 3, 'receiver side link statistics', True))
 _add(FrameSpec(0x1D, 'Link statistics TX', 'Link TX', HEADER_BROADCAST,

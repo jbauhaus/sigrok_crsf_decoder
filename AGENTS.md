@@ -20,6 +20,8 @@ crsf/addresses.py                                       device address table (sy
 crsf/crc8.py                                            CRC8/DVB-S2 table and crc8()
 crsf/fields.py                                          typed big-endian readers and unit formatters
 crsf/frames.py                                          frame type registry (FrameSpec, FRAMES, is_extended)
+crsf/payloads/__init__.py                               payload decoder package
+crsf/payloads/rc_channels.py                            0x16, 0x17 and 0x18 channel unpacking and scaling
 elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr   ELRS capture: RC channels packed frame
 elrs_crsf_400Mhz_500M_single_packet_link_status.sr      ELRS capture: link statistics frame
 sikrok_crsf_screenshot.png                              PulseView screenshot used by README.md
@@ -33,6 +35,7 @@ tests/test_captures.py                                  golden annotations for b
 tests/test_crc8.py                                      CRC8 table, reference and bit-flip tests
 tests/test_fields.py                                    reader and formatter tests
 tests/test_framing.py                                   sync/length/type/routing/CRC/resync tests
+tests/test_rc_channels.py                               channel unpacking, scaling, flags and 0x17 frames
 tests/test_spans.py                                     annotation spans for data_bits 5-9
 .github/workflows/ci.yml                                pytest matrix + sigrok-cli integration job
 ```
@@ -71,8 +74,30 @@ their payload length, so they never desynchronise the parser.
 
 `crsf/frames.py` is the single source of truth for frame types: `FrameSpec(frame_type, name, abbrev, header,
 payload_sizes, handler, phase, summary, recognised_only)`. A spec with a handler is dispatched to
-`Decoder.decode_<handler>`; `recognised_only` entries are framed and named but not decoded. Two payload
-decoders exist today, `0x16` (`rc_channels_packed`) and `0x14` (`link_statistics`).
+`Decoder.decode_<handler>`; `recognised_only` entries are framed and named but not decoded. Four payload
+decoders exist today: `0x16` (`rc_channels_packed`), `0x18` (`rc_channels_packed_11b`), `0x17`
+(`rc_channels_subset`) and `0x14` (`link_statistics`).
+
+`crsf/payloads/rc_channels.py` holds the channel family as pure functions over bytes or over a list of
+bits, so `pd.py` only maps bits back to sample spans. `unpack_channels(bits, resolution)` returns
+`(value, first_bit, last_bit)` per whole channel and leaves a trailing partial channel out;
+`ticks_to_us()` is the `0x16`/`0x18` `(x - 992) * 5 / 8 + 1500`; `subset_ticks_to_us()` is the `0x17`
+`x * scale + 988` with a scale of 1.0, 0.5, 0.25 or 0.125 for 10, 11, 12 and 13 bit channels; and
+`channel_flags()` marks `unreachable` (0) and `below min`/`at max`/`above max` against the pulse widths of
+the 11 bit rails 172 and 1811, so a channel packed at another resolution is judged on the same scale.
+Because a channel is 11 bits, one channel annotation can span a byte boundary, and `pd.py` takes each
+channel's span from its first and last bit. Payload bytes supply their first eight value bits only, so a
+`uart` at 9 data bits decodes identically while fewer than 8 data bits is a `warning` rather than a
+half-decoded channel list.
+
+`0x17` carries a configuration byte: bits 0-4 are the starting channel, bits 5-6 select 10, 11, 12 or 13
+bits per channel and bit 7 is the digital switch flag. The channel data after that byte is unpacked to the
+frame size; a remainder of bits that does not fill a channel is reported as a warning, and the digital
+switch data the spec appends after the channel bits is named by the flag but not decoded.
+
+Channel annotations honour two keys of `self.options` before the M7 option declarations exist:
+`field_units` (`raw`, `both` or `engineering`, default `both`) and `channel_index_base` (default 1, so the
+first channel is `Ch 1`). An unknown value falls back to the default instead of raising.
 
 Annotations were renumbered in M1; the ids are part of the user-visible contract:
 
@@ -83,7 +108,7 @@ Annotations were renumbered in M1; the ids are part of the user-visible contract
 | 2 | `type` | Frame | `RC channels packed (0x16)` |
 | 3 | `length` | Frame | `len 24 (type+payload+crc), payload 22` |
 | 4 | `route` | Frame | extended header only: `dest ..., origin ...` |
-| 5 | `field` | Payload | one annotation per decoded field |
+| 5 | `field` | Payload | one annotation per decoded field, e.g. `Ch 1: 1499us (990)` |
 | 6 | `checksum` | Checksum | `CRC ok (0x93)` |
 | 7 | `warning` | Errors | invalid length, unknown type, truncated frame, short payload |
 | 8 | `error` | Errors | junk byte, CRC mismatch |
@@ -135,8 +160,11 @@ tested with.
 
 ## Current gaps
 
-- Only channel-packed and link-statistics payloads are decoded. Every other type in `frames.FRAMES` is
-  `recognised_only`: it is framed, named and CRC-checked, but its payload is not decoded.
+- Only the RC channel family (`0x16`, `0x17`, `0x18`) and link statistics (`0x14`) are decoded. Every
+  other type in `frames.FRAMES` is `recognised_only`: it is framed, named and CRC-checked, but its payload
+  is not decoded.
+- `0x17` reports the digital switch flag but does not decode the digital switch data the spec appends
+  after the channel bits.
 - `0x14` link statistics still prints RSSI as a positive magnitude with a `dB` unit rather than signed `dBm`,
   and RF mode and TX power are raw indexes; M3 owns that.
 - There are no decoder options and no `outputs`; annotation texts are the only interface.
