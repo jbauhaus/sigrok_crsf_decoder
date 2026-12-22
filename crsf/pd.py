@@ -23,6 +23,7 @@ from . import addresses
 from . import crc8
 from . import fields
 from . import frames
+from .payloads import rc_channels
 
 ANN_FRAME = 0
 ANN_ADDRESS = 1
@@ -287,22 +288,127 @@ class Decoder(srd.Decoder):
     def _put_field(self, span, text):
         self.put(span[0], span[1], self.out_ann, [ANN_FIELD, [text]])
 
-    def decode_rc_channels_packed(self, payload):
-        bits = [bit for entry in payload for bit in entry[2]]
-        if len(bits) < 176:
+    def _option(self, name, default):
+        options = getattr(self, 'options', None) or {}
+        return options.get(name, default)
+
+    def _channel_units(self):
+        units = self._option('field_units', rc_channels.UNITS_BOTH)
+        if units not in rc_channels.UNIT_CHOICES:
+            return rc_channels.UNITS_BOTH
+        return units
+
+    def _channel_index_base(self):
+        try:
+            return int(self._option('channel_index_base', 1))
+        except (TypeError, ValueError):
+            return 1
+
+    def _channel_data_bits(self, payload, skip=0):
+        """Return the narrowest UART data width in the payload, in bits."""
+        entries = payload[skip:]
+        if not entries:
+            return 8
+        return min(len(entry[2]) for entry in entries)
+
+    def _warn_narrow_uart(self, payload, label, available):
+        span = self._payload_span(payload)
+        self.put(span[0], span[1], self.out_ann,
+                 [ANN_WARNING,
+                  ['%s need 8 uart data bits, got %d' % (label, available),
+                   'Narrow uart data bits']])
+
+    def _channel_bits(self, payload, skip=0):
+        """Return one ``[value, ss, es]`` entry per channel bit of ``payload``.
+
+        Only the eight bits that carry the byte value are used, so the channel
+        boundaries are the same whatever the ``uart`` data width above eight.
+        """
+        bits = []
+        for entry in payload[skip:]:
+            bits.extend(entry[2][:8])
+        return bits
+
+    def _emit_channels(self, bits, resolution, convert, starting_channel):
+        base = self._channel_index_base()
+        units = self._channel_units()
+        values = [bit[0] for bit in bits]
+        channels = rc_channels.unpack_channels(values, resolution)
+        for index, (value, first, last) in enumerate(
+                channels[:rc_channels.CHANNEL_COUNT]):
+            number = starting_channel + index + base
+            self.put(bits[first][1], bits[last][2], self.out_ann,
+                     [ANN_FIELD, rc_channels.channel_texts(
+                         number, value, convert(value), units)])
+
+    def _decode_packed_channels(self, payload, convert, label):
+        needed = rc_channels.CHANNEL_COUNT * rc_channels.CHANNEL_BITS_11
+        needed_bytes = (needed + 7) // 8
+        if len(payload) < needed_bytes:
             span = self._payload_span(payload)
             self.put(span[0], span[1], self.out_ann,
                      [ANN_WARNING,
-                      ['RC channels need 22 payload bytes, got %d' % len(payload),
+                      ['%s need %d payload bytes, got %d'
+                       % (label, needed_bytes, len(payload)),
                        'Short RC payload']])
             return
-        for chan in range(16):
-            chan_bits = bits[chan * 11:chan * 11 + 11]
-            value = 0
-            for index, bit in enumerate(chan_bits):
-                value |= bit[0] << index
-            self.put(chan_bits[0][1], chan_bits[-1][2], self.out_ann,
-                     [ANN_FIELD, ['Chan:%d Value:%d' % (chan, value)]])
+        available = self._channel_data_bits(payload)
+        if available < 8:
+            self._warn_narrow_uart(payload, label, available)
+            return
+        bits = self._channel_bits(payload)[:needed]
+        self._emit_channels(bits, rc_channels.CHANNEL_BITS_11, convert, 0)
+
+    def decode_rc_channels_packed(self, payload):
+        self._decode_packed_channels(payload, rc_channels.ticks_to_us,
+                                     'RC channels')
+
+    def decode_rc_channels_packed_11b(self, payload):
+        self._decode_packed_channels(
+            payload,
+            lambda ticks: rc_channels.subset_ticks_to_us(
+                ticks, rc_channels.CHANNEL_BITS_11),
+            'RC channels (deprecated 11 bit layout)')
+
+    def decode_rc_channels_subset(self, payload):
+        if not payload:
+            span = self._payload_span(payload)
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_WARNING,
+                      ['RC subset channels need a configuration byte, got 0 '
+                       'payload bytes', 'Short RC subset payload']])
+            return
+        starting_channel, resolution, digital_switch = rc_channels.subset_config(
+            payload[0][0])
+        self.put(payload[0][1][0], payload[0][1][1], self.out_ann,
+                 [ANN_FIELD, rc_channels.subset_config_texts(
+                     starting_channel, resolution, digital_switch)])
+        available = self._channel_data_bits(payload, 1)
+        if available < 8:
+            self._warn_narrow_uart(payload, 'RC subset channels', available)
+            return
+        bits = self._channel_bits(payload, 1)
+        if len(bits) < resolution:
+            span = self._payload_span(payload)
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_WARNING,
+                      ['RC subset channels need at least %d payload bits after '
+                       'the configuration byte, got %d'
+                       % (resolution, len(bits)),
+                       'Short RC subset payload']])
+            return
+        self._emit_channels(
+            bits, resolution,
+            lambda ticks: rc_channels.subset_ticks_to_us(ticks, resolution),
+            starting_channel)
+        leftover = len(bits) % resolution
+        if leftover:
+            span = self._payload_span(payload)
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_WARNING,
+                      ['RC subset payload has %d undecoded bit(s) after %d bit '
+                       'channels' % (leftover, resolution),
+                       '%d undecoded bits' % leftover]])
 
     def decode_link_statistics(self, payload):
         data = bytes(bytearray(entry[0] for entry in payload))
