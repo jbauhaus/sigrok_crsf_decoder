@@ -22,11 +22,12 @@ crsf/fields.py                                          typed big-endian readers
 crsf/frames.py                                          frame type registry (FrameSpec, FRAMES, is_extended)
 crsf/payloads/__init__.py                               payload decoder package
 crsf/payloads/rc_channels.py                            0x16, 0x17 and 0x18 channel unpacking and scaling
+crsf/payloads/link_stats.py                             0x14, 0x15, 0x1C and 0x1D link statistics layouts
 elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr   ELRS capture: RC channels packed frame
 elrs_crsf_400Mhz_500M_single_packet_link_status.sr      ELRS capture: link statistics frame
 sikrok_crsf_screenshot.png                              PulseView screenshot used by README.md
 README.md                                               install + usage notes
-plan.md                                                 milestone plan, M0 and M1 done
+plan.md                                                 milestone plan, M0 to M3 done
 tests/                                                  pytest suite, runs without libsigrokdecode
 tests/fake/sigrokdecode/                                stand-in for the `sigrokdecode` module
 tests/harness.py                                        decoder driver, uart packet and frame builders
@@ -36,6 +37,7 @@ tests/test_crc8.py                                      CRC8 table, reference an
 tests/test_fields.py                                    reader and formatter tests
 tests/test_framing.py                                   sync/length/type/routing/CRC/resync tests
 tests/test_rc_channels.py                               channel unpacking, scaling, flags and 0x17 frames
+tests/test_link_stats.py                                link statistics layouts, enums and length rules
 tests/test_spans.py                                     annotation spans for data_bits 5-9
 .github/workflows/ci.yml                                pytest matrix + sigrok-cli integration job
 ```
@@ -74,9 +76,21 @@ their payload length, so they never desynchronise the parser.
 
 `crsf/frames.py` is the single source of truth for frame types: `FrameSpec(frame_type, name, abbrev, header,
 payload_sizes, handler, phase, summary, recognised_only)`. A spec with a handler is dispatched to
-`Decoder.decode_<handler>`; `recognised_only` entries are framed and named but not decoded. Four payload
-decoders exist today: `0x16` (`rc_channels_packed`), `0x18` (`rc_channels_packed_11b`), `0x17`
-(`rc_channels_subset`) and `0x14` (`link_statistics`).
+`Decoder.decode_<handler>`; `recognised_only` entries are framed and named but not decoded. The payload
+decoders that exist today are the channel family — `0x16` (`rc_channels_packed`), `0x18`
+(`rc_channels_packed_11b`), `0x17` (`rc_channels_subset`) — and the link statistics family — `0x14`
+(`link_statistics`), `0x15` (`link_statistics_repeater`), `0x1C` (`link_statistics_rx`) and `0x1D`
+(`link_statistics_tx`).
+
+`crsf/payloads/link_stats.py` holds the four link statistics layouts the same way: `decode(frame_type,
+data)` returns `Field(offset, size, text)` entries and `(offset, texts)` warnings, where an offset of `None`
+means the whole payload, and `pd.py` maps each offset back to that byte's span. The layouts are ten bytes
+for `0x14`/`0x15`, five or seven for `0x1C` and six or eight for `0x1D`; a payload between two accepted
+sizes decodes the smaller one and warns `(+1 trailing byte)`. RSSI is stored as a `dBm * -1` magnitude and
+printed negated, SNR is a signed byte, and the frame rate of `0x1D` counts ten frames per second per unit.
+The RF profile, TX power and antenna bytes go through their spec enums; an index the TBS table does not
+define is labelled `unknown (n)` in its own field and *not* warned about, because ELRS writes its own air
+rate index there and a warning on every ELRS frame would be noise.
 
 `crsf/payloads/rc_channels.py` holds the channel family as pure functions over bytes or over a list of
 bits, so `pd.py` only maps bits back to sample spans. `unpack_channels(bits, resolution)` returns
@@ -160,13 +174,14 @@ tested with.
 
 ## Current gaps
 
-- Only the RC channel family (`0x16`, `0x17`, `0x18`) and link statistics (`0x14`) are decoded. Every
-  other type in `frames.FRAMES` is `recognised_only`: it is framed, named and CRC-checked, but its payload
-  is not decoded.
+- Only the RC channel family (`0x16`, `0x17`, `0x18`) and the link statistics family (`0x14`, `0x15`,
+  `0x1C`, `0x1D`) are decoded. Every other type in `frames.FRAMES` is `recognised_only`: it is framed,
+  named and CRC-checked, but its payload is not decoded.
 - `0x17` reports the digital switch flag but does not decode the digital switch data the spec appends
   after the channel bits.
-- `0x14` link statistics still prints RSSI as a positive magnitude with a `dB` unit rather than signed `dBm`,
-  and RF mode and TX power are raw indexes; M3 owns that.
+- The RF profile byte of `0x14`/`0x15` is decoded with the TBS enum only (4, 50 and 150 fps), so the
+  air rate index an ELRS module writes there is reported as `unknown (n)`; the committed link statistics
+  capture shows `unknown (4)`.
 - There are no decoder options and no `outputs`; annotation texts are the only interface.
 - Truncated frames are only reported when `flush()` is called, i.e. by the test harness, not during a live
   sigrok session.
