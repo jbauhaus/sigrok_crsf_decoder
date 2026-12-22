@@ -91,6 +91,14 @@ def format_signed(value, unit=''):
     return '%d%s' % (value, unit)
 
 
+def format_decimal(value, decimals, unit=''):
+    """Format a scaled value with fixed decimals, never as negative zero."""
+    text = '%.*f' % (decimals, value)
+    if float(text) == 0.0:
+        text = '%.*f' % (decimals, 0.0)
+    return text + unit
+
+
 def format_dbm(value):
     return format_signed(value, 'dBm')
 

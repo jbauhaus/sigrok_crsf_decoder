@@ -54,6 +54,13 @@ def test_format_signed_never_prints_a_negative_zero():
     assert fields.format_signed(-46, 'dB') == '-46dB'
 
 
+def test_format_decimal_keeps_the_requested_places():
+    assert fields.format_decimal(12.0, 1, 'V') == '12.0V'
+    assert fields.format_decimal(-33.8688, 7, '\u00b0') == '-33.8688000\u00b0'
+    assert fields.format_decimal(0.0, 2, 'A') == '0.00A'
+    assert fields.format_decimal(-0.001, 2) == '0.00'
+
+
 def test_unit_formatters():
     assert fields.format_dbm(-46) == '-46dBm'
     assert fields.format_dbm(0) == '0dBm'
