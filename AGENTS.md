@@ -20,12 +20,18 @@ elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr   ELRS capture: RC channel
 elrs_crsf_400Mhz_500M_single_packet_link_status.sr      ELRS capture: link statistics frame
 sikrok_crsf_screenshot.png                              PulseView screenshot used by README.md
 README.md                                               install + usage notes
+tests/                                                  pytest suite, runs without libsigrokdecode
+tests/fake/sigrokdecode/                                stand-in for the `sigrokdecode` module
+tests/harness.py                                        decoder driver, uart packet and frame builders
+tests/sr_capture.py                                     .sr bundle reader and UART sampler
+tests/test_captures.py                                  golden annotations for both captures
+.github/workflows/ci.yml                                pytest matrix + sigrok-cli integration job
 ```
 
 Both `.sr` files are sigrok session bundles (zip archives holding `version`, `metadata`, `logic-1-1`).
 `metadata` reports sigrok 0.5.2, `samplerate=400 MHz`, `total probes=16`, `probe1` enabled, `unitsize=2`.
 
-There is **no** build system, packaging, test suite, CI, `.gitignore`, `CHANGELOG`, or `LICENSE` file. The
+There is **no** build system, packaging, `CHANGELOG`, or `LICENSE` file. The
 GPLv2+ boilerplate lives only in the file headers of `crsf/__init__.py` and `crsf/pd.py`.
 
 ## Decoder design
@@ -75,10 +81,12 @@ DEVICE_PING or `0x29` DEVICE_INFO.
 
 ## Verifying changes
 
-`sigrokdecode` is not importable in a bare sandbox, so the decoder can only be syntax-checked here:
+The fast loop needs no sigrok installation: `tests/fake/sigrokdecode` stands in for the C module, and
+`tests/harness.py` drives `decode()` the way a parent decoder's `put()` does.
 
 ```bash
-python3 -m py_compile crsf/pd.py crsf/__init__.py
+python3 -m compileall crsf tests
+python3 -m pytest -q
 ```
 
 Real verification needs libsigrokdecode plus a way to load the decoder. Install PulseView and/or sigrok-cli with
@@ -86,14 +94,19 @@ its Python bindings, then point the decoder search path at this checkout:
 
 ```bash
 SIGROKDECODE_DIR=$PWD sigrok-cli -i elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr \
-  -P uart:rx=D0:baudrate=400000 -P crsf
+  -P 'uart:rx=0:baudrate=115200,crsf'
 ```
 
-`uart` defaults to `baudrate=115200`, so the CRSF bitrate (400000, or 420000 on some ELRS builds) must be set
-explicitly, and the probe name depends on which of the 16 captures channels carries the signal. Neither is
-recorded in the `.sr` metadata above, so confirm both against the capture before trusting the output. The two `.sr` files are the only regression material, and they
-cover exactly the two implemented frame types in ELRS 500 Hz / 16-channel mode 4 — the mode the README says it
-was tested with.
+The stack goes in **one** `-P` argument, comma-separated: sigrok-cli 0.7.2 treats each `-P` as a separate
+stack, so `-P uart:... -P crsf` loads two unconnected decoders and `crsf` then dies with
+`Decoder.decode() missing 3 required positional arguments`.
+
+Both captures are **115200 8N1**, not the 400000/420000 the filenames and earlier notes claimed: the shortest
+run is ~3469 samples at 400 MHz, and only 115200 yields bytes whose CRC8/DVB-S2 checks out. The signal sits on
+channel `0` (the session names its probes `0`..`15`, not `D0`..`D15`), `uart` defaults to that channel, and the
+`.sr` metadata records neither fact. The two `.sr` files are the only real-world material, and they cover
+exactly the two implemented frame types in ELRS 500 Hz / 16-channel mode 4 — the mode the README says it was
+tested with.
 
 ## Current gaps
 

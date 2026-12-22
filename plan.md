@@ -255,7 +255,8 @@ Each milestone is independently shippable, and each ends with `python3 -m pytest
 
 The gate for everything else. Today there is no way to run the decoder outside PulseView.
 
-- [ ] `tests/fake/sigrokdecode/sigrokdecode.py`: minimal stand-in for the C base class.
+- [x] `tests/fake/sigrokdecode/__init__.py`: minimal stand-in for the C base class (it is the package
+  `__init__.py` because `import sigrokdecode` needs it).
   - Class-level defaults (`options`, `samplerate`, `samplenum`, `matched`, `metadata`) because the PD's
     `__init__` never calls `super().__init__()`; per-instance containers created lazily with
     `self.__dict__.setdefault`.
@@ -263,7 +264,7 @@ The gate for everything else. Today there is no way to run the decoder outside P
     `(ss, es, oid, data)` and **validates** the annotation class id against the PD's declared
     `annotations`, so a wrong id fails a test instead of a user's session.
   - `has_channel()` returns True; `OUTPUT_*` constants present; `SamplerateError`/`ChannelError` subclasses.
-- [ ] `tests/harness.py`:
+- [x] `tests/harness.py`:
   - `run(decoder_cls, packets, options=None)` → `Decoder` instance + recorded annotations, normalised to
     `[(ss, es, class_id, text)]` with the longest text chosen.
   - `uart_packets(data: bytes, baudrate=115200, samplerate=400_000_000, data_bits=8)` → the exact packet
@@ -271,17 +272,18 @@ The gate for everything else. Today there is no way to run the decoder outside P
     `('STOPBIT', rxtx, [])`, with lsb-first bit order and monotonic sample numbers.
   - `frame(addr, ftype, payload, crc=None, dest=None, origin=None)` → bytes, computing a correct CRC by
     default and allowing a deliberately wrong one.
-- [ ] `tests/sr_capture.py`: read a `.sr` bundle (`metadata` + `logic-1-1`), parse `samplerate` and
+- [x] `tests/sr_capture.py`: read a `.sr` bundle (`metadata` + `logic-1-1`), parse `samplerate` and
   `unitsize`, extract one probe's bits, and sample UART bytes at a given baud rate (float samples-per-bit
   with midpoint sampling). This is what makes the committed captures usable as regression tests.
-- [ ] `tests/test_captures.py`: assert the exact decoded annotations for both captures — the golden values
+- [x] `tests/test_captures.py`: assert the exact decoded annotations for both captures — the golden values
   from section 2. This locks in today's working behaviour before anything is refactored.
-- [ ] `tests/conftest.py`: puts `tests/fake` on `sys.path` before the decoder is imported.
-- [ ] `.github/workflows/ci.yml`: Python 3.9–3.13 matrix → `python -m compileall crsf tests`,
+- [x] `tests/conftest.py`: puts `tests/fake` on `sys.path` before the decoder is imported.
+- [x] `.github/workflows/ci.yml`: Python 3.9–3.13 matrix → `python -m compileall crsf tests`,
   `python -m pytest -q`; a separate `sigrok-integration` job installing `sigrok-cli`/`libsigrokdecode` via
   apt, copying `crsf/` into a temp decoders dir, and running the two captures at 115200
-  (`-P uart:rx=D0:baudrate=115200 -P crsf`), marked `continue-on-error: false` once green.
-- [ ] `.gitignore` for `__pycache__/`, `*.pyc`, `.pytest_cache/`, `*.egg-info/`.
+  (`-P 'uart:rx=0:baudrate=115200,crsf'`; one `-P` argument per stack, since separate `-P` flags do not
+  stack in sigrok-cli 0.7.2), marked `continue-on-error: false` once green.
+- [x] `.gitignore` for `__pycache__/`, `*.pyc`, `.pytest_cache/`, `*.egg-info/`.
 
 Acceptance: CI green on all Python versions; capture tests reproduce the values in section 2 exactly;
 `pytest` runs with no sigrok installation present.
