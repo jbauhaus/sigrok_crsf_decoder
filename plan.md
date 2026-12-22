@@ -384,20 +384,47 @@ warns past the 16 bytes the specification gives it instead of truncating.
 
 ### M5 — Extended header / remote configuration (`0x28`, `0x29`, `0x2B`, `0x2C`, `0x2D`, `0x32`)
 
-- [ ] Routing annotations for every extended frame (`dest`/`origin` names + short names).
-- [ ] `0x29`: name, serial, hardware id, firmware id, parameters total, parameter version; name truncated at
+- [x] Routing annotations for every extended frame (`dest`/`origin` names + short names).
+- [x] `0x29`: name, serial, hardware id, firmware id, parameters total, parameter version; name truncated at
   the null terminator.
-- [ ] `0x2B`: chunk header, data type table (uint8/int8/uint16/int16/uint32/int32/uint64/int64/float/
+- [x] `0x2B`: chunk header, data type table (uint8/int8/uint16/int16/uint32/int32/uint64/int64/float/
   text selection/string/folder/info/command/VTX/out-of-range), hidden bit, and the type-specific payload
   (`value`, `units`, `min`/`max`/`default`, selection options, folder children). Multi-chunk accumulation by
   parameter number, so a split parameter is annotated once at the end, not per chunk.
-- [ ] `0x2C`/`0x2D`: parameter number, chunk, and for writes the value decoded per the type last seen for
+- [x] `0x2C`/`0x2D`: parameter number, chunk, and for writes the value decoded per the type last seen for
   that parameter (falling back to raw bytes when unknown).
-- [ ] `0x32`: command/subcommand ids per group, and ACK status values (`0x00` ready, `0x01`/`0x02`/`0x03`
+- [x] `0x32`: command/subcommand ids per group, and ACK status values (`0x00` ready, `0x01`/`0x02`/`0x03`
   timeouts/errors per spec).
 
 Tests: `test_rcs.py` — synthetic device info, a single-chunk parameter entry of each data type, a 3-chunk
 parameter reassembly, a write before any read (raw fallback), unknown data type, and a command ACK.
+
+Done as one module, `crsf/payloads/rcs.py`, which keeps the `Field`/warnings interface of the other
+families for the two fixed layouts (`0x29` and `0x2C`) and adds three entries for the ones that are not:
+`decode_entry(number, body)` returns the `ParamInfo` a `0x2B` entry gives about a parameter (type, name,
+decimal point, selection options), `decode_write(data, info)` reads a `0x2D` value through it, and
+`decode_command(data, prefix)` returns the `Checksum` of the command CRC as well as the fields, because a
+`0x32` frame carries a second CRC inside the payload of an already checked frame. `pd.py` keeps two
+capture-spanning dicts, `param_chunks` and `param_info`, initialised in `_reset_state()` rather than
+`_reset_frame()` and cleared by `reset()`; `param_chunks` accumulates the `0x2B` bodies of one parameter in
+arrival order, since a chunk frame carries the count of chunks still to come instead of a chunk index, and
+the entry is decoded and annotated once, when that count reaches zero. The assembled parameter spans the
+frames its chunks arrived in, so its annotations run from the first byte of its first chunk to the last byte
+of its last one. The routing bytes are now kept in the frame state (`self.destination`, `self.origin`) so the
+`0x28` handler can name its target and the `0x32` handler can cover them in the command CRC.
+
+Two spec findings changed the checklist above. The current specification's command ACK carries an `Action`
+byte (`0x00` = not executed, `0x01` = the target already took action) and a null terminated information
+string, not the `0x00`/`0x01`/`0x02`/`0x03` ready/timeout codes the plan expected, so those are what the
+decoder names; the `READY`/`START`/`PROGRESS`/`CONFIRMATION_NEEDED`/`CONFIRM`/`CANCEL`/`POLL` values belong
+to the `COMMAND` parameter type and are decoded in `0x2B` and `0x2D`. The deprecated integer types (`0x00`
+to `0x07`, which the specification suggests replacing with `FLOAT` and does not give a payload for) are read
+with the `FLOAT` layout at their own width, which is what a device that still sends them does; a receiver
+that sends something else there degrades to the `Name` field plus a hex `Data` field. `0x2B` parameter `0`
+is the root folder, so its children list is what links the rest of the tree.
+
+`0x34` logging is declared with a short header by the specification even though it is above `0x28`, which
+the type-based header rule gets wrong. M6 owns the envelopes and must special case it.
 
 ### M6 — Remaining telemetry and envelopes
 
