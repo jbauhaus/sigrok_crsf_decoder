@@ -12,15 +12,20 @@ def run(decoder_cls, packets, options=None, flush=False):
     """Decode ``packets`` and return ``(decoder, annotations)``.
 
     ``packets`` is a sequence of ``(startsample, endsample, data)`` tuples as
-    the parent decoder would pass them. ``annotations`` is normalised to
+    the parent decoder would pass them. ``options`` overrides the decoder's
+    declared option defaults, the way libsigrokdecode hands the selected value
+    to the instance. ``annotations`` is normalised to
     ``[(startsample, endsample, class_id, text)]`` with the longest text of
     each annotation chosen, in emission order. ``flush`` reports a frame that
     is still incomplete, which models the end of a capture: libsigrokdecode
     has no end-of-stream callback of its own.
     """
     decoder = decoder_cls()
+    apply_option_defaults(decoder)
     if options is not None:
         decoder.options = dict(options)
+        for name, value in options.items():
+            setattr(decoder, name, value)
     decoder.start()
     for startsample, endsample, data in packets:
         decoder.decode(startsample, endsample, data)
@@ -29,17 +34,43 @@ def run(decoder_cls, packets, options=None, flush=False):
     return decoder, annotations(decoder)
 
 
+def apply_option_defaults(decoder):
+    """Set the default of every declared option, as instantiation does.
+
+    libsigrokdecode hands a decoder the first entry of each option's value list
+    before it runs, as an attribute named after the option. The crsf decoder
+    never calls ``super().__init__()``, so its instance is created without the
+    option attributes and this is where they come from.
+    """
+    for name, spec in (getattr(type(decoder), 'options', None) or {}).items():
+        setattr(decoder, name, spec[1][0])
+
+
+def _output_ids(decoder, output_type):
+    ids = set()
+    registered = getattr(decoder, 'registered_outputs', [])
+    for output_id, (registered_type, _) in enumerate(registered):
+        if registered_type == output_type:
+            ids.add(output_id)
+    return ids
+
+
 def annotations(decoder):
     """Return the decoder's recorded annotations, in emission order."""
-    ann_ids = set()
-    for output_id, (output_type, _) in enumerate(getattr(decoder, 'registered_outputs', [])):
-        if output_type == srd.OUTPUT_ANN:
-            ann_ids.add(output_id)
+    ann_ids = _output_ids(decoder, srd.OUTPUT_ANN)
     result = []
     for startsample, endsample, output_id, data in getattr(decoder, 'puts', []):
         if output_id in ann_ids:
             result.append((startsample, endsample, data[0], longest_text(data[1])))
     return result
+
+
+def records(decoder):
+    """Return ``[(startsample, endsample, record)]`` of the python output."""
+    proto_ids = _output_ids(decoder, srd.OUTPUT_PYTHON)
+    return [(startsample, endsample, data)
+            for startsample, endsample, output_id, data
+            in getattr(decoder, 'puts', []) if output_id in proto_ids]
 
 
 def longest_text(texts):

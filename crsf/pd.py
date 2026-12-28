@@ -38,6 +38,13 @@ ANN_FIELD = 5
 ANN_CHECKSUM = 6
 ANN_WARNING = 7
 ANN_ERROR = 8
+ANN_DIRECTION = 9
+
+DIRECTION_LABELS = {0: ('RX', 'uart rx channel'), 1: ('TX', 'uart tx channel')}
+
+VALIDATE_CRC_DEFAULT = 'yes'
+PAYLOAD_BYTES_DEFAULT = 'no'
+RXTX_LABELS_DEFAULT = 'yes'
 
 
 class State(object):
@@ -67,7 +74,7 @@ class Decoder(srd.Decoder):
     desc = 'A protocol for radio control systems.'
     license = 'gplv2+'
     inputs = ['uart']
-    outputs = []
+    outputs = ['crsf']
     tags = ['radio', 'control', 'RC']
     annotations = (
         ('frame', 'Whole frame'),
@@ -79,13 +86,27 @@ class Decoder(srd.Decoder):
         ('checksum', 'Checksum'),
         ('warning', 'Warning'),
         ('error', 'Error'),
+        ('direction', 'Frame direction'),
     )
     annotation_rows = (
-        ('frame', 'Frame', (ANN_FRAME, ANN_ADDRESS, ANN_TYPE, ANN_LENGTH, ANN_ROUTE)),
+        ('frame', 'Frame', (ANN_FRAME, ANN_ADDRESS, ANN_TYPE, ANN_LENGTH,
+                            ANN_ROUTE, ANN_DIRECTION)),
         ('payload', 'Payload', (ANN_FIELD,)),
         ('checksum', 'Checksum', (ANN_CHECKSUM,)),
         ('errors', 'Errors', (ANN_WARNING, ANN_ERROR)),
     )
+    options = {
+        'validate_crc': ('Verify the CRC8 of every frame',
+                         (VALIDATE_CRC_DEFAULT, 'no')),
+        'field_units': ('RC channel units',
+                        (rc_channels.UNITS_BOTH, rc_channels.UNITS_RAW,
+                         rc_channels.UNITS_ENGINEERING)),
+        'channel_index_base': ('Number of the first RC channel', (1, 0)),
+        'payload_bytes': ('Annotate the raw payload bytes',
+                          (PAYLOAD_BYTES_DEFAULT, 'yes')),
+        'rxtx_labels': ('Annotate the frame direction',
+                        (RXTX_LABELS_DEFAULT, 'no')),
+    }
 
     def __init__(self):
         self._reset_frame()
@@ -97,6 +118,7 @@ class Decoder(srd.Decoder):
 
     def start(self):
         self.out_ann = self.register(srd.OUTPUT_ANN)
+        self.out_proto = self.register(srd.OUTPUT_PYTHON)
 
     def _reset_frame(self):
         self.state = State.SYNC
@@ -114,6 +136,7 @@ class Decoder(srd.Decoder):
         self.destination = None
         self.destination_span = None
         self.origin = None
+        self.rxtx = None
 
     def _reset_state(self):
         self.param_chunks = {}
@@ -126,6 +149,7 @@ class Decoder(srd.Decoder):
         if ptype != 'DATA':
             return
         bits = pdata[1]
+        self.rxtx = rxtx
         self._byte(pdata[0] & 0xFF, bits_span(bits, (ss, es)), bits)
 
     def flush(self):
@@ -181,6 +205,7 @@ class Decoder(srd.Decoder):
         self.frame_start = span[0]
         self.state = State.LENGTH
         self.put(span[0], span[1], self.out_ann, [ANN_ADDRESS, address_text(value)])
+        self._emit_direction(span)
 
     def _begin_type(self, value, span):
         self.frame_type = value
@@ -237,13 +262,19 @@ class Decoder(srd.Decoder):
             self.destination_span = destination[1]
             self.origin = origin[0]
 
-        expected = crc8.crc8(self._crc_bytes(body))
-        ok = expected == checksum[0]
+        if self._validate_crc():
+            expected = crc8.crc8(self._crc_bytes(body))
+            crc_ok = expected == checksum[0]
+        else:
+            expected = None
+            crc_ok = None
         if self.extended:
             self._emit_route(destination, origin)
-        self._emit_checksum(checksum, expected, ok)
-        self._emit_frame(frame_end, ok)
+        self._emit_checksum(checksum, expected, crc_ok)
+        self._emit_frame(frame_end, crc_ok)
         self._emit_payload(payload, frame_end)
+        self._emit_payload_bytes(payload)
+        self._emit_record(frame_end, payload, crc_ok)
         self._reset_frame()
 
     def _crc_bytes(self, body):
@@ -260,7 +291,11 @@ class Decoder(srd.Decoder):
                    'dest %s, origin %s' % (dest_short, origin_short)]])
 
     def _emit_checksum(self, checksum, expected, ok):
-        if ok:
+        if ok is None:
+            texts = ['CRC not validated (%s)' % hexbyte(checksum[0]),
+                     'CRC not validated']
+            class_id = ANN_CHECKSUM
+        elif ok:
             texts = ['CRC ok (%s)' % hexbyte(expected), 'CRC ok']
             class_id = ANN_CHECKSUM
         else:
@@ -274,10 +309,38 @@ class Decoder(srd.Decoder):
             return
         text = '%s %d bytes %s %s' % (hexbyte(self.address), self.length,
                                       hexbyte(self.frame_type), self.spec.abbrev)
-        if not ok:
+        if ok is False:
             text += ', CRC error'
         self.put(self.frame_start, frame_end, self.out_ann,
                  [ANN_FRAME, [text, '%s %d bytes' % (hexbyte(self.address), self.length)]])
+
+    def _emit_direction(self, span):
+        if not self._rxtx_labels():
+            return
+        label = DIRECTION_LABELS.get(self.rxtx)
+        if label is None:
+            return
+        self.put(span[0], span[1], self.out_ann,
+                 [ANN_DIRECTION, ['Direction: %s (%s)' % label, label[0]]])
+
+    def _emit_payload_bytes(self, payload):
+        if not self._payload_bytes():
+            return
+        for index, entry in enumerate(payload):
+            span = entry[1]
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_FIELD, ['Payload +%d: %s' % (index, hexbyte(entry[0])),
+                                  '+%d %s' % (index, hexbyte(entry[0]))]])
+
+    def _emit_record(self, frame_end, payload, crc_ok):
+        record = frames.Frame(
+            type=self.frame_type,
+            address=self.address,
+            destination=self.destination,
+            origin=self.origin,
+            payload=bytes(bytearray(entry[0] for entry in payload)),
+            crc_ok=crc_ok)
+        self.put(self.frame_start, frame_end, self.out_proto, record)
 
     def _emit_payload(self, payload, frame_end):
         spec = self.spec
@@ -309,8 +372,33 @@ class Decoder(srd.Decoder):
         return self.type_span
 
     def _option(self, name, default):
-        options = getattr(self, 'options', None) or {}
-        return options.get(name, default)
+        value = getattr(self, name, None)
+        if value is None:
+            value = (getattr(self, 'options', None) or {}).get(name)
+        if value is None or isinstance(value, tuple):
+            return default
+        return value
+
+    def _flag(self, name, default):
+        """Return a yes/no option as a bool.
+
+        The value comes back as the string of the option list a user picks
+        from, but a decoder driven directly may have set a bool, an int or
+        ``None`` instead, so every spelling of yes and no is accepted.
+        """
+        value = self._option(name, default)
+        if isinstance(value, str):
+            return value.strip().lower() not in ('no', 'false', 'off', '0', '')
+        return bool(value)
+
+    def _validate_crc(self):
+        return self._flag('validate_crc', VALIDATE_CRC_DEFAULT)
+
+    def _payload_bytes(self):
+        return self._flag('payload_bytes', PAYLOAD_BYTES_DEFAULT)
+
+    def _rxtx_labels(self):
+        return self._flag('rxtx_labels', RXTX_LABELS_DEFAULT)
 
     def _channel_units(self):
         units = self._option('field_units', rc_channels.UNITS_BOTH)

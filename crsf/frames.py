@@ -41,6 +41,16 @@ FrameSpec = collections.namedtuple(
 )
 FrameSpec.__new__.__defaults__ = ('', 0, '', False)
 
+Frame = collections.namedtuple(
+    'Frame', 'type address destination origin payload crc_ok',
+)
+"""One complete frame, as the decoder's ``crsf`` output emits it.
+
+``type``, ``address``, ``destination`` and ``origin`` are the raw bytes,
+``payload`` the payload without the routing bytes and the CRC, and ``crc_ok``
+``True``, ``False`` or ``None`` when the CRC was not validated.
+"""
+
 
 def is_extended(frame_type):
     """Return whether ``frame_type`` uses the extended header layout.

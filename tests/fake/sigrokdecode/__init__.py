@@ -63,7 +63,12 @@ class Decoder:
         self.samplenum = 0
         self.matched = []
         self.metadata = {}
-        self.options = dict(type(self).options)
+        self.options = {}
+        # libsigrokdecode applies the default of every declared option, the
+        # first entry of its value list, as an attribute of the instance
+        # before the decoder runs. A decoder reads ``self.<option_id>``.
+        for name, spec in (getattr(type(self), 'options', None) or {}).items():
+            setattr(self, name, spec[1][0])
 
     def has_channel(self, channel):
         return True
