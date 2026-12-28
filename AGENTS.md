@@ -300,10 +300,10 @@ stack, so `-P uart:... -P crsf` loads two unconnected decoders and `crsf` then d
 `Decoder.decode() missing 3 required positional arguments`.
 
 A decoder option goes in the same argument, after the decoder id:
-`-P 'uart:rx=0:baudrate=115200,crsf:payload_bytes=yes'`. The integration job in CI uses the defaults, so a
-mistake in the option declaration or in the output registration (both of which libsigrokdecode reads before the
-first byte arrives) shows up there and not in the pytest suite, which uses its own stand-in for the C base
-class.
+`-P 'uart:rx=0:baudrate=115200,crsf:payload_bytes=yes'`, with `:` between options. The integration job in CI
+decodes one capture with options and one set of defaults, so a mistake in the option declaration or in the
+output registration (both of which libsigrokdecode reads before the first byte arrives) shows up there and not
+in the pytest suite, which uses its own stand-in for the C base class.
 
 Both captures are **115200 8N1**, not the 400000/420000 the filenames and earlier notes claimed: the shortest
 run is ~3469 samples at 400 MHz, and only 115200 yields bytes whose CRC8/DVB-S2 checks out. The signal sits on

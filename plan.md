@@ -513,6 +513,11 @@ decodes one direction is still told which one it is, and the label appears in th
 looking for it will think to look. Frames whose `uart` parent does not supply an `rxtx` field are left
 unlabelled rather than guessed at.
 
+The `sigrok-integration` job now decodes the RC capture with `payload_bytes=yes:channel_index_base=0` and the
+link capture with `validate_crc=no`, and checks the three annotations those options change. That is what caught
+the first, wrong option declaration before it could reach a user, and it keeps the declaration shape and the
+option path verified against the real libsigrokdecode rather than only against the stand-in.
+
 ### M8 — Docs and release hygiene
 
 - [ ] Rewrite `README.md`: what is supported (per-type table), install (copy `crsf/` to the decoders dir),
