@@ -424,18 +424,44 @@ that sends something else there degrades to the `Name` field plus a hex `Data` f
 is the root folder, so its children list is what links the rest of the tree.
 
 `0x34` logging is declared with a short header by the specification even though it is above `0x28`, which
-the type-based header rule gets wrong. M6 owns the envelopes and must special case it.
+the type-based header rule gets wrong; M6 owns it.
 
 ### M6 — Remaining telemetry and envelopes
 
-- [ ] `0x03`, `0x06`, `0x0A`, `0x0B`, `0x0C`, `0x0D`, `0x0E`, `0x11`, `0x12`, `0x13`, `0x1F`, `0x22`,
+- [x] `0x03`, `0x06`, `0x0A`, `0x0B`, `0x0C`, `0x0D`, `0x0E`, `0x11`, `0x12`, `0x13`, `0x1F`, `0x22`,
   `0x27`, `0x0F`, `0x2E`.
-- [ ] Envelopes: `0x7A`, `0x7B`, `0x7C`, `0x7D`, `0x80`, `0x88`, `0xAA`, `0xAC`, `0x34`, `0x3A`, `0x3C` —
+- [x] Envelopes: `0x7A`, `0x7B`, `0x7C`, `0x7D`, `0x80`, `0x88`, `0xAA`, `0xAC`, `0x34`, `0x3A`, `0x3C` —
   routing + length + hex payload, explicitly marked "inner protocol not decoded".
-- [ ] Whatever is not decoded is `recognised_only=True` in `frames.py` and annotated as such, so no type is
+- [x] Whatever is not decoded is `recognised_only=True` in `frames.py` and annotated as such, so no type is
   silently mislabelled.
 
 Tests: `test_telemetry_extra.py`, `test_envelopes.py` — one case per type, plus the coverage test below.
+
+Done as two modules. `crsf/payloads/sensors.py` decodes the broadcast types through the same
+`decode(frame_type, data)` and `Field` interface as the other families, with two shapes beyond the documented
+lengths: the repeated readings of `0x0C`/`0x0D`/`0x0E` are validated per repetition, so any count fits, and
+the `0x2E` ELRS status has no fixed length because its last field is a null terminated warning message.
+`crsf/payloads/envelopes.py` decodes the two prefixes CRSF defines itself — the MSP sequence number of
+`0x7A`/`0x7B`/`0x7C` and the `0x3A` sub-id, whose `0x10` handset timing correction is a big endian rate in
+hertz and an offset in tenths of a microsecond — and shows every other payload byte as hex, marked
+`(inner protocol not decoded)`.
+
+Three things the specification settled that the checklist did not. The `0x11` barometer temperature is a
+signed 32 bit centidegree count, not the 16 bit field the plan guessed, which is what makes the frame the
+eight bytes it is. `0x12` stores three times the milligauss value, so the display divides by three, and
+`0x13` scales its gyro by `INT16_MAX / 2000` degrees per second and its accelerometer by `INT16_MAX / 16` g.
+`0x1F` leaves the airspeed unit undefined, so it is annotated as a raw count next to the MAVLink mode,
+autopilot and vehicle type ids, which are printed as ids rather than as a copy of the MAVLink tables.
+
+The short header of `0x34` is now a property of the registry rather than of the type byte: `frames.is_extended()`
+answers from the `header` of a listed `FrameSpec` and falls back to the `0x28` threshold only for an unlisted
+type, so logging is framed as broadcast and an unknown type above `0x28` stays extended. The test harness
+`frame()` builder takes the same choice as an `extended` keyword, which its caller passes for `0x34`.
+
+`recognised_only` types are no longer silent: `pd.py` annotates the payload row with
+`<name> payload not decoded (N bytes)`, so an unhandled `0x0F`, `0x10` or `0x27` frame says so instead of
+showing a bare frame. `0x10` stays recognised only, because the TBS VTX layout and the ExpressLRS OpenTX sync
+layout need the length-based disambiguation section 4.4 describes before it can be decoded honestly.
 
 ### M7 — Outputs, options, hardening
 

@@ -27,6 +27,8 @@ the concise form.
 BROADCAST = 0x00
 NAT_FIRST = 0x20
 NAT_LAST = 0x7F
+CRSF_RECEIVER = 0xEC
+CRSF_TRANSMITTER = 0xEE
 
 ADDRESSES = {
     0x00: ('all devices', 'Broadcast'),

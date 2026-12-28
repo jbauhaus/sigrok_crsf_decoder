@@ -22,9 +22,11 @@ import sigrokdecode as srd
 from . import addresses
 from . import crc8
 from . import frames
+from .payloads import envelopes
 from .payloads import link_stats
 from .payloads import rc_channels
 from .payloads import rcs
+from .payloads import sensors
 from .payloads import telemetry
 
 ANN_FRAME = 0
@@ -287,6 +289,11 @@ class Decoder(srd.Decoder):
                        'Type %s unknown' % hexbyte(self.frame_type)]])
             return
         if spec.recognised_only or not spec.handler:
+            span = self._payload_span(payload)
+            self.put(span[0], span[1], self.out_ann,
+                     [ANN_FIELD,
+                      ['%s payload not decoded (%d bytes)'
+                       % (spec.name, len(payload)), 'Payload not decoded']])
             return
         handler = getattr(self, 'decode_' + spec.handler, None)
         if handler is None:
@@ -486,6 +493,15 @@ class Decoder(srd.Decoder):
 
     def decode_telemetry(self, payload):
         self._decode_payload(telemetry, self.frame_type, payload)
+
+    def decode_sensors(self, payload):
+        self._decode_payload(sensors, self.frame_type, payload)
+
+    def decode_elrs_status(self, payload):
+        self._decode_payload(sensors, sensors.ELRS_STATUS, payload)
+
+    def decode_envelope(self, payload):
+        self._decode_payload(envelopes, self.frame_type, payload)
 
     def decode_device_ping(self, payload):
         if self.destination is None:

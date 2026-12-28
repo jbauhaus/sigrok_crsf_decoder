@@ -43,7 +43,15 @@ FrameSpec.__new__.__defaults__ = ('', 0, '', False)
 
 
 def is_extended(frame_type):
-    """Return whether ``frame_type`` uses the extended header layout."""
+    """Return whether ``frame_type`` uses the extended header layout.
+
+    A listed type answers from its own ``header``, because ``0x34`` logging is
+    declared with a short header even though its type is above the extended
+    header threshold; an unlisted type follows the threshold.
+    """
+    spec = FRAMES.get(frame_type)
+    if spec is not None:
+        return spec.header == HEADER_EXTENDED
     return frame_type >= EXTENDED_HEADER_FIRST_TYPE
 
 
@@ -62,10 +70,11 @@ def _add(spec):
 _add(FrameSpec(0x02, 'GPS', 'GPS', HEADER_BROADCAST, (15,), 'telemetry', 4,
                'latitude, longitude, groundspeed, heading, altitude, '
                'satellites'))
-_add(FrameSpec(0x03, 'GPS time', 'GPS time', HEADER_BROADCAST, (9,), '', 6,
-               'year, month, day, hour, minute, second, millisecond', True))
-_add(FrameSpec(0x06, 'GPS extended', 'GPS ext', HEADER_BROADCAST, (20,), '', 6,
-               'fix type, speed and accuracy, ellipsoid altitude, DOP', True))
+_add(FrameSpec(0x03, 'GPS time', 'GPS time', HEADER_BROADCAST, (9,),
+               'sensors', 6, 'year, month, day, time and millisecond'))
+_add(FrameSpec(0x06, 'GPS extended', 'GPS ext', HEADER_BROADCAST, (20,),
+               'sensors', 6,
+               'fix type, speed and accuracy, ellipsoid altitude, DOP'))
 _add(FrameSpec(0x07, 'Variometer sensor', 'Vario', HEADER_BROADCAST, (2,),
                'telemetry', 4, 'vertical speed'))
 _add(FrameSpec(0x08, 'Battery sensor', 'Battery', HEADER_BROADCAST, (8, 9),
@@ -74,28 +83,29 @@ _add(FrameSpec(0x08, 'Battery sensor', 'Battery', HEADER_BROADCAST, (8, 9),
 _add(FrameSpec(0x09, 'Barometric altitude and vertical speed', 'Baro alt',
                HEADER_BROADCAST, (3, 4), 'telemetry', 4,
                'packed altitude, vertical speed'))
-_add(FrameSpec(0x0A, 'Airspeed', 'Airspeed', HEADER_BROADCAST, (2,), '', 6,
-               'airspeed', True))
-_add(FrameSpec(0x0B, 'Heartbeat', 'Heartbeat', HEADER_BROADCAST, (2,), '', 6,
-               'origin address', True))
-_add(FrameSpec(0x0C, 'RPM', 'RPM', HEADER_BROADCAST, (), '', 6,
-               'source id and one or more RPM values', True))
-_add(FrameSpec(0x0D, 'Temperature', 'Temp', HEADER_BROADCAST, (), '', 6,
-               'source id and one or more temperatures', True))
-_add(FrameSpec(0x0E, 'Voltages', 'Voltages', HEADER_BROADCAST, (), '', 6,
-               'source id and one or more cell voltages', True))
+_add(FrameSpec(0x0A, 'Airspeed', 'Airspeed', HEADER_BROADCAST, (2,),
+               'sensors', 6, 'airspeed'))
+_add(FrameSpec(0x0B, 'Heartbeat', 'Heartbeat', HEADER_BROADCAST, (2,),
+               'sensors', 6, 'origin address'))
+_add(FrameSpec(0x0C, 'RPM', 'RPM', HEADER_BROADCAST, (), 'sensors', 6,
+               'source id and one or more RPM values'))
+_add(FrameSpec(0x0D, 'Temperature', 'Temp', HEADER_BROADCAST, (),
+               'sensors', 6, 'source id and one or more temperatures'))
+_add(FrameSpec(0x0E, 'Voltages', 'Voltages', HEADER_BROADCAST, (),
+               'sensors', 6,
+               'source id and one or more cell or source voltages'))
 _add(FrameSpec(0x0F, 'Discontinued', 'disc.', HEADER_BROADCAST, (), '', 6,
                'discontinued frame type', True))
 _add(FrameSpec(0x10, 'VTX telemetry or OpenTX sync', 'VTX/OpenTX',
                HEADER_BROADCAST, (5, 10), '', 6,
                'VTX power, frequency and pit mode, or sync timings', True))
-_add(FrameSpec(0x11, 'Barometer', 'Baro', HEADER_BROADCAST, (8,), '', 6,
-               'pressure, temperature', True))
-_add(FrameSpec(0x12, 'Magnetometer', 'Mag', HEADER_BROADCAST, (6,), '', 6,
-               'field strength X, Y, Z', True))
+_add(FrameSpec(0x11, 'Barometer', 'Baro', HEADER_BROADCAST, (8,),
+               'sensors', 6, 'pressure, temperature'))
+_add(FrameSpec(0x12, 'Magnetometer', 'Mag', HEADER_BROADCAST, (6,),
+               'sensors', 6, 'field strength X, Y, Z'))
 _add(FrameSpec(0x13, 'Accelerometer and gyroscope', 'Accel/gyro',
-               HEADER_BROADCAST, (18,), '', 6,
-               'sample time, gyro, accel, gyro temperature', True))
+               HEADER_BROADCAST, (18,), 'sensors', 6,
+               'sample time, gyro, accel, gyro temperature'))
 _add(FrameSpec(0x14, 'Link statistics', 'Link stats', HEADER_BROADCAST, (10,),
                'link_statistics', 3,
                'uplink and downlink RSSI, LQ, SNR, antenna, RF mode, TX power'))
@@ -121,12 +131,13 @@ _add(FrameSpec(0x1D, 'Link statistics TX', 'Link TX', HEADER_BROADCAST,
 _add(FrameSpec(0x1E, 'Attitude', 'Attitude', HEADER_BROADCAST, (6,),
                'telemetry', 4, 'pitch, roll, yaw'))
 _add(FrameSpec(0x1F, 'MAVLink flight controller', 'MAVLink FC',
-               HEADER_BROADCAST, (9,), '', 6,
-               'airspeed, base mode, custom mode, autopilot, firmware', True))
+               HEADER_BROADCAST, (9,), 'sensors', 6,
+               'airspeed, base mode, custom mode, autopilot, firmware'))
 _add(FrameSpec(0x21, 'Flight mode', 'Flight mode', HEADER_BROADCAST, (),
                'telemetry', 4, 'flight mode string'))
 _add(FrameSpec(0x22, 'ESP_NOW race messages', 'ESP_NOW', HEADER_BROADCAST,
-               (52,), '', 6, 'seat position, lap, lap times, free text', True))
+               (52,), 'sensors', 6,
+               'seat position, lap, lap times, free text'))
 _add(FrameSpec(0x23, 'GPS home', 'GPS home', HEADER_BROADCAST, (10,),
                'telemetry', 4, 'latitude, longitude, altitude'))
 _add(FrameSpec(0x27, 'Reserved', 'reserved', HEADER_BROADCAST, (), '', 6,
@@ -146,30 +157,34 @@ _add(FrameSpec(0x2C, 'Parameter settings read', 'Param read',
                'parameter number, chunk'))
 _add(FrameSpec(0x2D, 'Parameter value write', 'Param write', HEADER_EXTENDED,
                (), 'param_write', 5, 'parameter number, value bytes'))
-_add(FrameSpec(0x2E, 'ELRS status', 'ELRS status', HEADER_EXTENDED, (), '', 6,
-               'vendor extension: good and bad packet counts, flags', True))
+_add(FrameSpec(0x2E, 'ELRS status', 'ELRS status', HEADER_EXTENDED, (),
+               'elrs_status', 6,
+               'vendor extension: bad and good packet counts, status flags '
+               'and a warning message'))
 _add(FrameSpec(0x32, 'Direct command', 'Command', HEADER_EXTENDED, (),
                'direct_command', 5,
                'command id, subcommand, arguments and command CRC'))
-_add(FrameSpec(0x34, 'Logging', 'Logging', HEADER_EXTENDED, (), '', 6,
-               'raw logging payload', True))
-_add(FrameSpec(0x3A, 'Remote related', 'Remote', HEADER_EXTENDED, (), '', 6,
-               'remote control extension frames', True))
-_add(FrameSpec(0x3C, 'Game', 'Game', HEADER_EXTENDED, (), '', 6,
-               'raw game payload', True))
-_add(FrameSpec(0x7A, 'MSP request', 'MSP req', HEADER_EXTENDED, (6,), '', 6,
-               'MSP sequence and payload', True))
-_add(FrameSpec(0x7B, 'MSP response', 'MSP resp', HEADER_EXTENDED, (56,), '', 6,
-               'MSP sequence and payload', True))
-_add(FrameSpec(0x7C, 'MSP write', 'MSP write', HEADER_EXTENDED, (6,), '', 6,
-               'MSP sequence and payload', True))
+_add(FrameSpec(0x34, 'Logging', 'Logging', HEADER_BROADCAST, (),
+               'envelope', 6, 'raw logging payload, short header'))
+_add(FrameSpec(0x3A, 'Remote related', 'Remote', HEADER_EXTENDED, (),
+               'envelope', 6,
+               'remote control extension frames, e.g. the handset timing '
+               'correction'))
+_add(FrameSpec(0x3C, 'Game', 'Game', HEADER_EXTENDED, (), 'envelope', 6,
+               'raw game payload'))
+_add(FrameSpec(0x7A, 'MSP request', 'MSP req', HEADER_EXTENDED, (6,),
+               'envelope', 6, 'MSP sequence and payload'))
+_add(FrameSpec(0x7B, 'MSP response', 'MSP resp', HEADER_EXTENDED, (56,),
+               'envelope', 6, 'MSP sequence and payload'))
+_add(FrameSpec(0x7C, 'MSP write', 'MSP write', HEADER_EXTENDED, (6,),
+               'envelope', 6, 'MSP sequence and payload'))
 _add(FrameSpec(0x7D, 'Displayport command', 'Displayport', HEADER_EXTENDED, (),
-               '', 6, 'raw displayport payload', True))
+               'envelope', 6, 'raw displayport payload'))
 _add(FrameSpec(0x80, 'ArduPilot passthrough', 'ArduPilot', HEADER_EXTENDED, (),
-               '', 6, 'raw passthrough payload', True))
+               'envelope', 6, 'raw passthrough payload'))
 _add(FrameSpec(0x88, 'Rotorflight telemetry envelope', 'Rotorflight',
-               HEADER_EXTENDED, (), '', 6, 'raw telemetry payload', True))
-_add(FrameSpec(0xAA, 'MAVLink envelope', 'MAVLink', HEADER_EXTENDED, (), '', 6,
-               'raw MAVLink payload', True))
+               HEADER_EXTENDED, (), 'envelope', 6, 'raw telemetry payload'))
+_add(FrameSpec(0xAA, 'MAVLink envelope', 'MAVLink', HEADER_EXTENDED, (),
+               'envelope', 6, 'raw MAVLink payload'))
 _add(FrameSpec(0xAC, 'MAVLink system status sensor', 'MAVLink status',
-               HEADER_EXTENDED, (), '', 6, 'raw MAVLink payload', True))
+               HEADER_EXTENDED, (), 'envelope', 6, 'raw MAVLink payload'))
