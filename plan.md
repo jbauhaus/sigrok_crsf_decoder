@@ -164,16 +164,19 @@ is a one-time, changelogged change):
 | 6 | `checksum` | Checksum | `CRC ok (0x93)` / `CRC error (…)` |
 | 7 | `warning` | Errors | invalid length, unknown type, truncated frame, unmapped enum |
 | 8 | `error` | Errors | junk byte, CRC mismatch |
+| 9 | `direction` | Frame | `Direction: RX (uart rx channel)`, M7's `rxtx_labels` |
 
-Rows: `Frame (0,1,2,3,4)`, `Payload (5)`, `Checksum (6)`, `Errors (7,8)`. Annotation levels: the detailed
+Rows: `Frame (0,1,2,3,4,9)`, `Payload (5)`, `Checksum (6)`, `Errors (7,8)`. Annotation levels: the detailed
 field annotations are verbose level 0 only, the concise summary verbose level 1, so PulseView's "show
 verbose" toggle still works.
 
-### 4.4 Outputs and options (optional, decided in M7)
+### 4.4 Outputs and options (decided and built in M7)
 
-- `outputs = ['crsf']` with an `OUTPUT_PROTO` put per frame: `[type, addr, dest, origin, payload_bytes,
+- `outputs = ['crsf']` with a python output put per frame: `[type, addr, dest, origin, payload_bytes,
   crc_ok]`. Rationale: lets users stack their own payload decoder, and lets tests assert on typed data
-  rather than strings. Costs one extra declared output; the PD stays usable as a leaf.
+  rather than strings. Costs one extra declared output; the PD stays usable as a leaf. The put is a
+  `frames.Frame` namedtuple on the span of the whole frame, so the record and the whole-frame annotation
+  agree on where a frame starts and ends.
 - Options: `validate_crc` (yes/no, default yes), `field_units` (`raw` / `both` / `engineering`, default
   `both`), `channel_index_base` (0/1, default 1), `payload_bytes` (yes/no, default no — annotate the raw
   payload bytes one per byte region), `rxtx_labels` (yes/no, default yes — label frames RX/TX using the
@@ -465,19 +468,55 @@ layout need the length-based disambiguation section 4.4 describes before it can 
 
 ### M7 — Outputs, options, hardening
 
-- [ ] `OUTPUT_PROTO` output (`outputs = ['crsf']`) as described in 4.4, with a test that stacking receives
+- [x] The stacked output (`outputs = ['crsf']`) as described in 4.4, with a test that stacking receives
   one typed record per frame in sample order.
-- [ ] Options (`validate_crc`, `field_units`, `channel_index_base`, `payload_bytes`, `rxtx_labels`) and their
+- [x] Options (`validate_crc`, `field_units`, `channel_index_base`, `payload_bytes`, `rxtx_labels`) and their
   effect on annotations, each covered by a test.
-- [ ] `tests/test_robustness.py`: 5,000 pseudo-random byte streams (fixed seeds) never raise, never produce
+- [x] `tests/test_robustness.py`: 5,000 pseudo-random byte streams (fixed seeds) never raise, never produce
   `ss > es`, and always recover a valid frame embedded after ≤ 8 bytes of garbage; plus a truncated-frame
   and a max-length (62) frame case.
-- [ ] `tests/test_decoder_api.py`: `api_version == 3`, `id == 'crsf'`, `inputs == ['uart']`,
+- [x] `tests/test_decoder_api.py`: `api_version == 3`, `id == 'crsf'`, `inputs == ['uart']`,
   `annotation_rows` only reference declared annotation ids, every `put()` class id is declared, and
   `frames.FRAMES` has no duplicate types or ids.
-- [ ] `tests/test_frames_coverage.py`: every type in `frames.FRAMES` is either `recognised_only` or maps to
+- [x] `tests/test_frames_coverage.py`: every type in `frames.FRAMES` is either `recognised_only` or maps to
   an importable handler whose payload-length assertion matches the declared `payload_sizes`; and every type
   listed in section 5 of this plan appears in `frames.FRAMES`. This is the test that keeps the matrix honest.
+
+Done as `crsf/pd.py` plus five new test files: `tests/test_options.py` and `tests/test_protocol_output.py` for
+the options and the record, `tests/test_robustness.py` for the noise, and the two contract tests
+`tests/test_decoder_api.py` and `tests/test_frames_coverage.py`. The output is put from `_end_frame()` as a
+`frames.Frame` namedtuple, so it is one record per complete frame whether or not the type has a payload
+decoder, and junk and truncated frames produce none. Two findings changed the checklist.
+
+There is no `OUTPUT_PROTO` in the protocol decoder API: the output a decoder stacks on is
+`srd.OUTPUT_PYTHON`, registered in `start()` next to `srd.OUTPUT_ANN`, and `outputs = ['crsf']` is what makes
+the decoder appear as a parent in the stack. That is what section 4.4 asked for, under the API's own name.
+
+Options are declared as a tuple of `{'id', 'desc', 'default', 'values'}` dicts, which is what
+libsigrokdecode's `get_options()` reads in both 0.5.3 and master: the attribute must pass `PyTuple_Check`, a
+`values` list needs a `default` and must itself be a tuple, and every value must have the default's type. The
+keyed shorthand this milestone first tried (`{id: (description, values)}`) is not a form any released version
+accepts, and the `sigrok-integration` CI job proved it: libsigrokdecode 0.5.3 rejected the decoder with
+`options attribute is not a tuple` before a single byte was decoded. At runtime `srd_inst_option_set()`
+replaces the class tuple with a **dict of the selected values** on the instance, so `self.options['validate_crc']`
+is how a decoder reads one — which is what the M2 channel options were already doing, and what `_option()`
+does now, falling back to the declared default when a decoder was never handed the dict. The tests' stand-in
+for the C base class builds that dict with the same checks `get_options()` makes, so a declaration the real
+loader would reject fails a test instead of a user's session. Channel numbering and units keep working through
+the declared `field_units` and `channel_index_base` options, and `validate_crc = no` annotates the checksum byte
+as `CRC not validated (0xNN)` and puts `crc_ok = None` in the record, so "not checked" is never reported as
+"correct".
+
+`rxtx_labels` adds the `direction` annotation class (id 9) on the address byte rather than appending RX or TX
+to the frame summary: the summaries the M0 to M6 goldens pin stay byte for byte the same, a session that
+decodes one direction is still told which one it is, and the label appears in the `Frame` row where a user
+looking for it will think to look. Frames whose `uart` parent does not supply an `rxtx` field are left
+unlabelled rather than guessed at.
+
+The `sigrok-integration` job now decodes the RC capture with `payload_bytes=yes:channel_index_base=0` and the
+link capture with `validate_crc=no`, and checks the three annotations those options change. That is what caught
+the first, wrong option declaration before it could reach a user, and it keeps the declaration shape and the
+option path verified against the real libsigrokdecode rather than only against the stand-in.
 
 ### M8 — Docs and release hygiene
 
@@ -504,6 +543,8 @@ layout need the length-based disambiguation section 4.4 describes before it can 
 | `test_rcs.py` | unit | `0x28`/`0x29`/`0x2B`/`0x2C`/`0x2D`/`0x32`, chunk reassembly |
 | `test_envelopes.py` | unit | passthrough frames name their inner protocol only |
 | `test_captures.py` | golden | the two committed `.sr` captures, end to end |
+| `test_options.py` | unit | each declared option and what it changes in the annotations |
+| `test_protocol_output.py` | unit | the `crsf` python output, one record per frame |
 | `test_robustness.py` | property/fuzz | no exceptions, no desync on arbitrary input |
 | `test_decoder_api.py`, `test_frames_coverage.py` | contract | PD contract and frame-matrix completeness |
 | CI `sigrok-integration` | integration | real sigrok-cli run on the captures (skipped if unavailable) |

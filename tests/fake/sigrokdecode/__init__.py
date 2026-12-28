@@ -36,6 +36,47 @@ class ChannelError(Exception):
     """Raised when a decoder needs a channel that was not supplied."""
 
 
+def option_defaults(declared):
+    """Return the options dict libsigrokdecode builds for a decoder.
+
+    The class attribute is a tuple of ``{'id', 'desc', 'default', 'values'}``
+    dicts, and the checks below are the ones ``get_options()`` in
+    libsigrokdecode's ``decoder.c`` makes, so a declaration it would reject
+    fails a test here instead of a user's session:
+
+    - the attribute must be a tuple of dicts, each with an ``id``,
+    - a ``values`` list needs a ``default``, and must be a tuple,
+    - every value must have the type of the default.
+
+    The returned dict is the selected values, defaults for the options the
+    frontend did not set, which is what the decoder reads as
+    ``self.options``.
+    """
+    if not declared:
+        return {}
+    if not isinstance(declared, tuple):
+        raise ValueError('options attribute is not a tuple: %r' % (declared,))
+    defaults = {}
+    for spec in declared:
+        if not isinstance(spec, dict):
+            raise ValueError('each option must be a dict, got %r' % (spec,))
+        if 'id' not in spec:
+            raise ValueError('option without an id: %r' % (spec,))
+        if 'values' in spec:
+            if 'default' not in spec:
+                raise ValueError("no default for option '%s'" % spec['id'])
+            if not isinstance(spec['values'], tuple):
+                raise ValueError("option '%s' values should be a tuple"
+                                 % spec['id'])
+            for value in spec['values']:
+                if type(value) is not type(spec['default']):
+                    raise ValueError("all values for option '%s' must be of "
+                                     "the same type as the default"
+                                     % spec['id'])
+        defaults[spec['id']] = spec.get('default')
+    return defaults
+
+
 class Decoder:
     api_version = 3
     id = ''
@@ -49,7 +90,7 @@ class Decoder:
     annotations = ()
     annotation_rows = ()
     binary = ()
-    options = {}
+    options = ()
     channels = ()
     optional_channels = ()
     decoder_doc = None
@@ -63,7 +104,7 @@ class Decoder:
         self.samplenum = 0
         self.matched = []
         self.metadata = {}
-        self.options = dict(type(self).options)
+        self.options = option_defaults(type(self).options)
 
     def has_channel(self, channel):
         return True

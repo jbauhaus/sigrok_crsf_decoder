@@ -63,3 +63,29 @@ jobs:
           grep -q 'Uplink TX Power: 25mW' link.txt || { echo 'no tx power annotation for the link capture'; rc=1; }
           grep -q 'CRC ok (0x28)' link.txt || { echo 'no checksum annotation for the link capture'; rc=1; }
           exit $rc
+      - name: Decode with decoder options set
+        run: |
+          decoders=$(mktemp -d)
+          cp -r crsf "$decoders/"
+          rc=0
+          SIGROKDECODE_DIR="$decoders" sigrok-cli \
+            -i elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr \
+            -P 'uart:rx=0:baudrate=115200,crsf:payload_bytes=yes:channel_index_base=0' > opts.txt 2>&1 || rc=1
+          cat opts.txt
+          SIGROKDECODE_DIR="$decoders" sigrok-cli \
+            -i elrs_crsf_400Mhz_500M_single_packet_link_status.sr \
+            -P 'uart:rx=0:baudrate=115200,crsf:validate_crc=no' > unchecked.txt 2>&1 || rc=1
+          cat unchecked.txt
+          grep -q 'Direction: RX (uart rx channel)' opts.txt || { echo 'no direction annotation for the RC capture'; rc=1; }
+          grep -q 'Ch 0: 1499us (990)' opts.txt || { echo 'the channel_index_base option did not reach the decoder'; rc=1; }
+          grep -q 'Payload +0: 0xDE' opts.txt || { echo 'the payload_bytes option did not reach the decoder'; rc=1; }
+          if grep -q 'Ch 16: ' opts.txt; then
+            echo 'channel numbering ignored channel_index_base'
+            rc=1
+          fi
+          grep -q 'CRC not validated (0x28)' unchecked.txt || { echo 'the validate_crc option did not reach the decoder'; rc=1; }
+          if grep -q 'CRC ok (0x28)' unchecked.txt; then
+            echo 'the CRC was checked although validate_crc said no'
+            rc=1
+          fi
+          exit $rc
