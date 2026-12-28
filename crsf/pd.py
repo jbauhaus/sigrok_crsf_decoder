@@ -95,18 +95,23 @@ class Decoder(srd.Decoder):
         ('checksum', 'Checksum', (ANN_CHECKSUM,)),
         ('errors', 'Errors', (ANN_WARNING, ANN_ERROR)),
     )
-    options = {
-        'validate_crc': ('Verify the CRC8 of every frame',
-                         (VALIDATE_CRC_DEFAULT, 'no')),
-        'field_units': ('RC channel units',
-                        (rc_channels.UNITS_BOTH, rc_channels.UNITS_RAW,
-                         rc_channels.UNITS_ENGINEERING)),
-        'channel_index_base': ('Number of the first RC channel', (1, 0)),
-        'payload_bytes': ('Annotate the raw payload bytes',
-                          (PAYLOAD_BYTES_DEFAULT, 'yes')),
-        'rxtx_labels': ('Annotate the frame direction',
-                        (RXTX_LABELS_DEFAULT, 'no')),
-    }
+    options = (
+        {'id': 'validate_crc', 'desc': 'Verify the CRC8 of every frame',
+         'default': VALIDATE_CRC_DEFAULT,
+         'values': (VALIDATE_CRC_DEFAULT, 'no')},
+        {'id': 'field_units', 'desc': 'RC channel units',
+         'default': rc_channels.UNITS_BOTH,
+         'values': (rc_channels.UNITS_BOTH, rc_channels.UNITS_RAW,
+                    rc_channels.UNITS_ENGINEERING)},
+        {'id': 'channel_index_base', 'desc': 'Number of the first RC channel',
+         'default': 1, 'values': (1, 0)},
+        {'id': 'payload_bytes', 'desc': 'Annotate the raw payload bytes',
+         'default': PAYLOAD_BYTES_DEFAULT,
+         'values': (PAYLOAD_BYTES_DEFAULT, 'yes')},
+        {'id': 'rxtx_labels', 'desc': 'Annotate the frame direction',
+         'default': RXTX_LABELS_DEFAULT,
+         'values': (RXTX_LABELS_DEFAULT, 'no')},
+    )
 
     def __init__(self):
         self._reset_frame()
@@ -372,12 +377,20 @@ class Decoder(srd.Decoder):
         return self.type_span
 
     def _option(self, name, default):
-        value = getattr(self, name, None)
-        if value is None:
-            value = (getattr(self, 'options', None) or {}).get(name)
-        if value is None or isinstance(value, tuple):
-            return default
-        return value
+        """Return the value of one option.
+
+        libsigrokdecode replaces the ``options`` tuple of the class with a
+        dict of the selected values, the defaults included, on the instance
+        before the decoder runs, so that dict is what a decoder reads. A
+        decoder that was never handed one, as when it is driven directly
+        rather than through a session, falls back to the default below.
+        """
+        values = getattr(self, 'options', None)
+        if isinstance(values, dict):
+            value = values.get(name)
+            if value is not None:
+                return value
+        return default
 
     def _flag(self, name, default):
         """Return a yes/no option as a bool.

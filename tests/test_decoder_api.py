@@ -7,6 +7,7 @@ emits belongs to one of them.
 
 import random
 
+import pytest
 import sigrokdecode as srd
 
 import harness
@@ -96,14 +97,44 @@ def test_every_put_uses_a_declared_class_and_a_registered_output():
     assert class_ids >= {ANN_FRAME, ANN_FIELD, ANN_CHECKSUM, ANN_WARNING}
 
 
-def test_every_option_is_declared_as_a_description_and_a_choice_list():
-    for name, spec in Decoder.options.items():
-        assert name.isidentifier(), name
-        assert isinstance(spec, tuple) and len(spec) == 2
-        description, values = spec
-        assert isinstance(description, str) and description
+def test_every_option_is_declared_the_way_the_loader_reads_it():
+    assert isinstance(Decoder.options, tuple)
+    seen = set()
+    for spec in Decoder.options:
+        assert isinstance(spec, dict)
+        assert set(spec) <= {'id', 'desc', 'default', 'values'}
+        assert 'id' in spec and spec['id'].isidentifier()
+        assert 'default' in spec
+        seen.add(spec['id'])
+        values = spec.get('values')
+        if values is None:
+            continue
         assert isinstance(values, tuple) and values
-        assert len(set(values)) == len(values), name
+        assert spec['default'] in values
+        assert len(set(values)) == len(values), spec['id']
+        for value in values:
+            assert type(value) is type(spec['default']), spec['id']
+    assert seen == {spec['id'] for spec in Decoder.options}
+
+
+def test_the_option_defaults_reach_the_instance_as_a_values_dict():
+    decoder, _ = harness.run(Decoder, harness.uart_packets(b''))
+    declared = srd.option_defaults(Decoder.options)
+    assert decoder.options == declared
+    assert set(declared) == {spec['id'] for spec in Decoder.options}
+
+
+def test_the_stand_in_rejects_an_option_declaration_libsigrok_would():
+    with pytest.raises(ValueError):
+        srd.option_defaults({'validate_crc': ('Verify', ('yes', 'no'))})
+    with pytest.raises(ValueError):
+        srd.option_defaults(({'id': 'x', 'desc': 'X', 'values': ('a',)},))
+    with pytest.raises(ValueError):
+        srd.option_defaults(({'id': 'x', 'desc': 'X', 'default': 1,
+                              'values': ('a',)},))
+    with pytest.raises(ValueError):
+        srd.option_defaults(({'id': 'x', 'desc': 'X', 'default': 1,
+                              'values': [1, 2]},))
 
 
 def test_the_frame_registry_lists_each_type_once():

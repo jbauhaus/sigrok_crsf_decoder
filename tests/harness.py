@@ -13,8 +13,8 @@ def run(decoder_cls, packets, options=None, flush=False):
 
     ``packets`` is a sequence of ``(startsample, endsample, data)`` tuples as
     the parent decoder would pass them. ``options`` overrides the decoder's
-    declared option defaults, the way libsigrokdecode hands the selected value
-    to the instance. ``annotations`` is normalised to
+    declared option defaults, the way a frontend hands the selected values to
+    the instance. ``annotations`` is normalised to
     ``[(startsample, endsample, class_id, text)]`` with the longest text of
     each annotation chosen, in emission order. ``flush`` reports a frame that
     is still incomplete, which models the end of a capture: libsigrokdecode
@@ -23,9 +23,7 @@ def run(decoder_cls, packets, options=None, flush=False):
     decoder = decoder_cls()
     apply_option_defaults(decoder)
     if options is not None:
-        decoder.options = dict(options)
-        for name, value in options.items():
-            setattr(decoder, name, value)
+        decoder.options.update(options)
     decoder.start()
     for startsample, endsample, data in packets:
         decoder.decode(startsample, endsample, data)
@@ -35,15 +33,14 @@ def run(decoder_cls, packets, options=None, flush=False):
 
 
 def apply_option_defaults(decoder):
-    """Set the default of every declared option, as instantiation does.
+    """Give the instance the options dict instantiation would have given it.
 
-    libsigrokdecode hands a decoder the first entry of each option's value list
-    before it runs, as an attribute named after the option. The crsf decoder
-    never calls ``super().__init__()``, so its instance is created without the
-    option attributes and this is where they come from.
+    libsigrokdecode replaces the ``options`` tuple of the decoder class with a
+    dict of the selected values, defaults included, before the decoder runs.
+    The crsf decoder never calls ``super().__init__()``, so its instance is
+    created without that dict and this is where it comes from.
     """
-    for name, spec in (getattr(type(decoder), 'options', None) or {}).items():
-        setattr(decoder, name, spec[1][0])
+    decoder.options = srd.option_defaults(type(decoder).options)
 
 
 def _output_ids(decoder, output_type):

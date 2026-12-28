@@ -76,12 +76,18 @@ the CRC was not validated.
 
 ### Options
 
-Options are declared the way `api_version = 3` wants them, as `{id: (description, values)}`, and
-libsigrokdecode applies the first value of each list as the default as an instance attribute named after the
-option — `self.validate_crc`, not `self.options['validate_crc']`. `_option()` reads that attribute and falls
-back to the declared default when it is missing, which is what `tests/harness.py` relies on because
-`apply_option_defaults()` gives the instance the defaults instantiation would have given it (the decoder never
-calls `super().__init__()`).
+Options are declared as a **tuple** of `{'id', 'desc', 'default', 'values'}` dicts, the only form
+libsigrokdecode's `get_options()` accepts: the attribute must be a tuple, a `values` entry needs a `default` and
+must be a tuple itself, and every value must have the type of the default. A dict keyed by option id is rejected
+outright with `options attribute is not a tuple`, which the `sigrok-integration` CI job catches before the pytest
+suite would notice.
+
+At runtime `srd_inst_option_set()` replaces the class tuple with a **dict of the selected values**, defaults
+included, on the instance, so a decoder reads `self.options['validate_crc']`. `_option()` reads that dict and
+falls back to the declared default when an instance was never handed one, which is what `tests/harness.py`
+relies on: `apply_option_defaults()` builds the dict the way instantiation would, because the decoder never calls
+`super().__init__()`. `tests/fake/sigrokdecode.option_defaults()` makes the same checks `get_options()` does, so a
+declaration libsigrokdecode would reject fails a test.
 
 | Option | Values (default first) | Effect |
 | --- | --- | --- |
@@ -295,8 +301,9 @@ stack, so `-P uart:... -P crsf` loads two unconnected decoders and `crsf` then d
 
 A decoder option goes in the same argument, after the decoder id:
 `-P 'uart:rx=0:baudrate=115200,crsf:payload_bytes=yes'`. The integration job in CI uses the defaults, so a
-mistake in the option declaration (which libsigrokdecode reads before the first byte arrives) shows up there
-and not in the pytest suite, which uses its own stand-in for the C base class.
+mistake in the option declaration or in the output registration (both of which libsigrokdecode reads before the
+first byte arrives) shows up there and not in the pytest suite, which uses its own stand-in for the C base
+class.
 
 Both captures are **115200 8N1**, not the 400000/420000 the filenames and earlier notes claimed: the shortest
 run is ~3469 samples at 400 MHz, and only 115200 yields bytes whose CRC8/DVB-S2 checks out. The signal sits on

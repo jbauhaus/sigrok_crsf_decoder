@@ -1,10 +1,9 @@
 """The decoder options and what each one does to the annotations.
 
-libsigrokdecode applies the default of every declared option, then the value a
-user picked, as an instance attribute named after the option, and the decoder
-reads it from there. ``harness.run(options=...)`` does the same, so these tests
-walk the path a PulseView or sigrok-cli session takes rather than a private
-one.
+libsigrokdecode turns the ``options`` tuple a decoder declares into a dict of
+selected values, defaults filled in, and installs it on the instance before the
+decoder runs. ``harness.run(options=...)`` builds the same dict, so these tests
+walk the path a PulseView or sigrok-cli session takes rather than a private one.
 """
 
 import harness
@@ -12,6 +11,8 @@ from crsf import Decoder
 from crsf.pd import (ANN_CHECKSUM, ANN_DIRECTION, ANN_ERROR, ANN_FIELD,
                      ANN_FRAME)
 from crsf.payloads import rc_channels
+from crsf.pd import (PAYLOAD_BYTES_DEFAULT, RXTX_LABELS_DEFAULT,
+                     VALIDATE_CRC_DEFAULT)
 
 LINK_PAYLOAD = bytes(bytearray.fromhex('2E 00 64 0E 00 04 02 00 00 00'))
 RC_PAYLOAD = bytes(bytearray.fromhex(
@@ -21,6 +22,11 @@ RC_PAYLOAD = bytes(bytearray.fromhex(
 def decode(data, options=None, rxtx=0):
     packets = harness.uart_packets(bytes(data), rxtx=rxtx)
     return harness.run(Decoder, packets, options=options)
+
+
+def declared():
+    """Return the option declarations, keyed by id."""
+    return {spec['id']: spec for spec in Decoder.options}
 
 
 def texts(annotations, class_id):
@@ -36,28 +42,33 @@ def rc_frame():
     return harness.frame(0xC8, 0x16, RC_PAYLOAD)
 
 
-def test_the_declared_default_of_every_option_is_the_first_choice():
-    defaults = {
-        'validate_crc': 'yes',
+def test_every_option_declares_its_description_default_and_choices():
+    expected = {
+        'validate_crc': VALIDATE_CRC_DEFAULT,
         'field_units': rc_channels.UNITS_BOTH,
         'channel_index_base': 1,
-        'payload_bytes': 'no',
-        'rxtx_labels': 'yes',
+        'payload_bytes': PAYLOAD_BYTES_DEFAULT,
+        'rxtx_labels': RXTX_LABELS_DEFAULT,
     }
-    assert set(Decoder.options) == set(defaults)
-    for name, default in defaults.items():
-        description, values = Decoder.options[name]
-        assert isinstance(description, str) and description
-        assert values[0] == default
+    specs = declared()
+    assert set(specs) == set(expected)
+    for name, default in expected.items():
+        spec = specs[name]
+        assert set(spec) == {'id', 'desc', 'default', 'values'}
+        assert spec['desc']
+        assert spec['default'] == default
+        assert spec['default'] in spec['values']
 
 
 def test_the_decoder_uses_the_declared_defaults_when_there_are_no_options():
     decoder, annotations = decode(link_frame())
-    assert decoder.validate_crc == 'yes'
-    assert decoder.field_units == rc_channels.UNITS_BOTH
-    assert decoder.channel_index_base == 1
-    assert decoder.payload_bytes == 'no'
-    assert decoder.rxtx_labels == 'yes'
+    assert decoder.options == {
+        'validate_crc': VALIDATE_CRC_DEFAULT,
+        'field_units': rc_channels.UNITS_BOTH,
+        'channel_index_base': 1,
+        'payload_bytes': PAYLOAD_BYTES_DEFAULT,
+        'rxtx_labels': RXTX_LABELS_DEFAULT,
+    }
     assert texts(annotations, ANN_CHECKSUM) == ['CRC ok (0x28)']
     assert texts(annotations, ANN_DIRECTION) == [
         'Direction: RX (uart rx channel)']
@@ -98,14 +109,14 @@ def test_field_units_offers_exactly_the_three_channel_forms():
         rc_channels.UNITS_RAW: 'Ch 1: 990',
         rc_channels.UNITS_ENGINEERING: 'Ch 1: 1499us',
     }
-    for value in Decoder.options['field_units'][1]:
+    for value in declared()['field_units']['values']:
         _, annotations = decode(payload, options={'field_units': value})
         assert texts(annotations, ANN_FIELD)[0] == expected[value]
 
 
 def test_channel_index_base_offers_zero_and_one_based_numbering():
     payload = harness.frame(0xC8, 0x16, RC_PAYLOAD)
-    for base in Decoder.options['channel_index_base'][1]:
+    for base in declared()['channel_index_base']['values']:
         _, annotations = decode(payload, options={'channel_index_base': base})
         fields = texts(annotations, ANN_FIELD)
         assert fields[0] == 'Ch %d: 1499us (990)' % (base + 0)

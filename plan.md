@@ -492,14 +492,19 @@ There is no `OUTPUT_PROTO` in the protocol decoder API: the output a decoder sta
 `srd.OUTPUT_PYTHON`, registered in `start()` next to `srd.OUTPUT_ANN`, and `outputs = ['crsf']` is what makes
 the decoder appear as a parent in the stack. That is what section 4.4 asked for, under the API's own name.
 
-Options in `api_version = 3` are declared as `{id: (description, values)}`, and libsigrokdecode applies the
-**first** value of each list as the default before the decoder runs, as an instance attribute named after the
-option — not through `self.options`, which the M2 channel options were read from because no options were
-declared yet. `_option()` now reads the attribute and falls back to the declared default, so a decoder driven
-without an option set, as the tests do, still behaves like one in PulseView; the tests' stand-in for the C base
-class applies the defaults the same way. Channel numbering and units keep working through the declared
-`field_units` and `channel_index_base` options, and `validate_crc = no` annotates the checksum byte as
-`CRC not validated (0xNN)` and puts `crc_ok = None` in the record, so "not checked" is never reported as
+Options are declared as a tuple of `{'id', 'desc', 'default', 'values'}` dicts, which is what
+libsigrokdecode's `get_options()` reads in both 0.5.3 and master: the attribute must pass `PyTuple_Check`, a
+`values` list needs a `default` and must itself be a tuple, and every value must have the default's type. The
+keyed shorthand this milestone first tried (`{id: (description, values)}`) is not a form any released version
+accepts, and the `sigrok-integration` CI job proved it: libsigrokdecode 0.5.3 rejected the decoder with
+`options attribute is not a tuple` before a single byte was decoded. At runtime `srd_inst_option_set()`
+replaces the class tuple with a **dict of the selected values** on the instance, so `self.options['validate_crc']`
+is how a decoder reads one — which is what the M2 channel options were already doing, and what `_option()`
+does now, falling back to the declared default when a decoder was never handed the dict. The tests' stand-in
+for the C base class builds that dict with the same checks `get_options()` makes, so a declaration the real
+loader would reject fails a test instead of a user's session. Channel numbering and units keep working through
+the declared `field_units` and `channel_index_base` options, and `validate_crc = no` annotates the checksum byte
+as `CRC not validated (0xNN)` and puts `crc_ok = None` in the record, so "not checked" is never reported as
 "correct".
 
 `rxtx_labels` adds the `direction` annotation class (id 9) on the address byte rather than appending RX or TX
