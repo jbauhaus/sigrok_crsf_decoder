@@ -31,7 +31,7 @@ elrs_crsf_400Mhz_500M_single_packet_16_chan_mode_4.sr   ELRS capture: RC channel
 elrs_crsf_400Mhz_500M_single_packet_link_status.sr      ELRS capture: link statistics frame
 sikrok_crsf_screenshot.png                              PulseView screenshot used by README.md
 README.md                                               install + usage notes
-plan.md                                                 milestone plan, M0 to M6 done
+plan.md                                                 milestone plan, M0 to M7 done
 tests/                                                  pytest suite, runs without libsigrokdecode
 tests/fake/sigrokdecode/                                stand-in for the `sigrokdecode` module
 tests/harness.py                                        decoder driver, uart packet and frame builders
@@ -47,6 +47,11 @@ tests/test_telemetry_extra.py                           remaining telemetry layo
 tests/test_envelopes.py                                 passthrough envelopes and the short header of 0x34
 tests/test_rcs.py                                       device info, parameters, chunks and direct commands
 tests/test_spans.py                                     annotation spans for data_bits 5-9
+tests/test_options.py                                   the decoder options and their effect
+tests/test_protocol_output.py                           the crsf python output, one record per frame
+tests/test_robustness.py                                noise, garbage, truncated and maximum length frames
+tests/test_decoder_api.py                               the PD contract the C side loads against
+tests/test_frames_coverage.py                           the registry against the handlers and the plan
 .github/workflows/ci.yml                                pytest matrix + sigrok-cli integration job
 ```
 
@@ -58,9 +63,33 @@ GPLv2+ boilerplate lives only in the file headers of `crsf/*.py`.
 
 ## Decoder design
 
-Single class `Decoder(srd.Decoder)` in `crsf/pd.py`, `api_version = 3`, `inputs = ['uart']`, no outputs other
-than annotations. Metadata is declared as class attributes rather than a `metadata()` method; libsigrokdecode
-still accepts this form.
+Single class `Decoder(srd.Decoder)` in `crsf/pd.py`, `api_version = 3`, `inputs = ['uart']`, and one
+declared output, `outputs = ['crsf']`. Metadata is declared as class attributes rather than a `metadata()`
+method; libsigrokdecode still accepts this form.
+
+`start()` registers two outputs: `self.out_ann` (`srd.OUTPUT_ANN`, id 0) and `self.out_proto`
+(`srd.OUTPUT_PYTHON`, id 1). There is no `OUTPUT_PROTO` in the PD API; the python output is what another
+decoder stacks on. One record, a `frames.Frame` namedtuple of `type`, `address`, `destination`, `origin`,
+`payload` and `crc_ok`, is put per complete frame on the span of the whole frame, so a decoder built on this
+one never parses the byte stream again. Junk and truncated frames put no record, and `crc_ok` is `None` when
+the CRC was not validated.
+
+### Options
+
+Options are declared the way `api_version = 3` wants them, as `{id: (description, values)}`, and
+libsigrokdecode applies the first value of each list as the default as an instance attribute named after the
+option — `self.validate_crc`, not `self.options['validate_crc']`. `_option()` reads that attribute and falls
+back to the declared default when it is missing, which is what `tests/harness.py` relies on because
+`apply_option_defaults()` gives the instance the defaults instantiation would have given it (the decoder never
+calls `super().__init__()`).
+
+| Option | Values (default first) | Effect |
+| --- | --- | --- |
+| `validate_crc` | `yes`, `no` | `no` annotates the checksum byte as `CRC not validated (0xNN)` instead of checking it, keeps a bad frame out of the error row, and puts `crc_ok = None` in the record |
+| `field_units` | `both`, `raw`, `engineering` | channel annotations as `1499us (990)`, `990` or `1499us`; an unknown value falls back to `both` |
+| `channel_index_base` | `1`, `0` | the number of the first channel |
+| `payload_bytes` | `no`, `yes` | one `Payload +N: 0xNN` annotation per payload byte, in that byte's own span |
+| `rxtx_labels` | `yes`, `no` | the `direction` annotation class on the address byte, `RX` or `TX` from the `uart` `rxtx` field |
 
 `decode(ss, es, data)` (`crsf/pd.py`) receives `(ptype, rxtx, pdata)` from the `uart` decoder. Only
 `ptype == 'DATA'` is used. For those, `pdata` is `(value, bits)` where each entry of `bits` is
@@ -207,9 +236,9 @@ The routing bytes of an extended frame are kept in the frame state (`self.destin
 `0x28` handler names its ping target from the destination byte, since a ping has no payload, and the `0x32`
 handler needs both bytes for the command CRC.
 
-Channel annotations honour two keys of `self.options` before the M7 option declarations exist:
-`field_units` (`raw`, `both` or `engineering`, default `both`) and `channel_index_base` (default 1, so the
-first channel is `Ch 1`). An unknown value falls back to the default instead of raising.
+Channel annotations follow the declared `field_units` (`raw`, `both` or `engineering`, default `both`) and
+`channel_index_base` options (default 1, so the first channel is `Ch 1`). An unknown value falls back to the
+declared default instead of raising.
 
 Annotations were renumbered in M1; the ids are part of the user-visible contract:
 
@@ -224,6 +253,7 @@ Annotations were renumbered in M1; the ids are part of the user-visible contract
 | 6 | `checksum` | Checksum | `CRC ok (0x93)`, and `Command CRC ok (0xNN)` on a direct command |
 | 7 | `warning` | Errors | invalid length, unknown type, truncated frame, short payload |
 | 8 | `error` | Errors | junk byte, CRC mismatch |
+| 9 | `direction` | Frame | `Direction: RX (uart rx channel)`, `rxtx_labels` only |
 
 `flush()` reports a frame that is still incomplete. libsigrokdecode has no end-of-stream callback, so a real
 session never calls it; `tests/harness.py` calls it when `flush=True` to model the end of a capture.
@@ -263,6 +293,11 @@ The stack goes in **one** `-P` argument, comma-separated: sigrok-cli 0.7.2 treat
 stack, so `-P uart:... -P crsf` loads two unconnected decoders and `crsf` then dies with
 `Decoder.decode() missing 3 required positional arguments`.
 
+A decoder option goes in the same argument, after the decoder id:
+`-P 'uart:rx=0:baudrate=115200,crsf:payload_bytes=yes'`. The integration job in CI uses the defaults, so a
+mistake in the option declaration (which libsigrokdecode reads before the first byte arrives) shows up there
+and not in the pytest suite, which uses its own stand-in for the C base class.
+
 Both captures are **115200 8N1**, not the 400000/420000 the filenames and earlier notes claimed: the shortest
 run is ~3469 samples at 400 MHz, and only 115200 yields bytes whose CRC8/DVB-S2 checks out. The signal sits on
 channel `0` (the session names its probes `0`..`15`, not `D0`..`D15`), `uart` defaults to that channel, and the
@@ -286,7 +321,9 @@ tested with.
 - The RF profile byte of `0x14`/`0x15` is decoded with the TBS enum only (4, 50 and 150 fps), so the
   air rate index an ELRS module writes there is reported as `unknown (n)`; the committed link statistics
   capture shows `unknown (4)`.
-- There are no decoder options and no `outputs`; annotation texts are the only interface.
+- The `crsf` output carries the frame, not a decoded payload: a consumer gets the type, the addresses, the
+  payload bytes and the CRC result, and decodes the inner protocol itself.
+- `payload_bytes` is off by default, so a session that wants the raw bytes has to ask for them.
 - Truncated frames are only reported when `flush()` is called, i.e. by the test harness, not during a live
   sigrok session.
 - `README.md` still describes the pre-M1 decoder, and there is no `CHANGELOG.md` for the annotation
